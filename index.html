@@ -287,7 +287,7 @@
 const SUPABASE_URL = "https://oqtyorwlrnrcyjxiassg.supabase.co";
 const SUPABASE_KEY = "sb_publishable_5KRsDfHG07lsUL7uUr6zpQ_2ehucxbJ"; // 公開用キー（ブラウザに置いてOK）
 const FN = "quick-note";
-const APP_VERSION = "2026.11.26-10";     // 更新のたびに変える
+const APP_VERSION = "2026.12.02-1";     // 更新のたびに変える
 const DEFAULT_DB_TITLE = "日報";          // 初回だけ、この名前のDBをデフォルトにする
 const AUTO_CHECK_ON_AUDIO = "音声";        // 録音したら、この名前のチェックボックスを自動でON
 // ── 録音しっぱなし防止 ──
@@ -357,8 +357,8 @@ const dbIconHtml = (d) => d?.icon ? esc(d.icon) : PAGE_ICON;
 let toastTimer;
 // ===== 作業中は、ほかの操作を受け付けない =====
 let work = 0;
-function beginWork() { work++; document.body.classList.add("working"); }
-function endWork() { work = Math.max(0, work - 1); if (!work) document.body.classList.remove("working"); }
+function beginWork() { work++; document.body.classList.add("working"); keepAwake(true); }
+function endWork() { work = Math.max(0, work - 1); if (!work) { document.body.classList.remove("working"); if (!state.saving) keepAwake(false); } }
 // 作業中なら「文字起こし中です」などと出して true を返す（呼んだ側は何もしない）
 function blocked() {
   if (!work && !state.saving) return false;
@@ -397,7 +397,53 @@ function toast(msg, bad = false, link, action) {
   toastTimer = setTimeout(() => t.remove(), Math.max(bad ? 5000 : 3000, String(msg).length * 110));
 }
 
+// ===== アプリを離れたり画面が消えたりしても、戻ってきたら続きから進める =====
+// iPhoneはアプリを離れると通信を止めてしまうので、途中で切れた通信は、画面に戻ったときにやり直す
+let lastHiddenAt = 0;
+document.addEventListener("visibilitychange", () => { if (document.hidden) lastHiddenAt = Date.now(); });
+const waitVisible = () => !document.hidden ? Promise.resolve() : new Promise((r) => {
+  const f = () => { if (!document.hidden) { document.removeEventListener("visibilitychange", f); r(); } };
+  document.addEventListener("visibilitychange", f);
+});
+const waitOnline = (ms) => navigator.onLine ? Promise.resolve() : new Promise((r) => {
+  const done = () => { clearTimeout(t); removeEventListener("online", done); r(); };
+  const t = setTimeout(done, ms); addEventListener("online", done);
+});
+async function resilient(fn) {
+  for (let i = 0; ; i++) {
+    const started = Date.now();
+    try { return await fn(); }
+    catch (e) {
+      if (!isNetErr(e) || i >= 4) throw e;
+      const interrupted = document.hidden || lastHiddenAt >= started - 1000;
+      // 本当に電波がない（アプリは開いたまま）なら、2回目で諦めて端末に保存する流れへ
+      if (!interrupted && !navigator.onLine && i >= 1) throw e;
+      await waitVisible();
+      if (interrupted) toast("中断した作業を続けています…");
+      await waitOnline(8000);
+      await new Promise((r) => setTimeout(r, interrupted ? 500 : 1500 * (i + 1)));
+    }
+  }
+}
+// 画面が自動で消えないようにする（作業中だけ）
+let wakeLock = null;
+async function keepAwake(on) {
+  try {
+    if (on && !wakeLock && "wakeLock" in navigator && !document.hidden) {
+      wakeLock = await navigator.wakeLock.request("screen");
+      wakeLock.addEventListener?.("release", () => { wakeLock = null; });
+    } else if (!on && wakeLock) { await wakeLock.release(); wakeLock = null; }
+  } catch { wakeLock = null; }
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden && (work || state.saving)) keepAwake(true); });
+
 async function api(body) {
+  // 保存以外は、通信が切れたら戻ってきてからやり直す（保存は二重にならないよう saveNoteApi で）
+  const action = body instanceof FormData ? body.get("action") : body?.action;
+  if (action === "save") return apiRaw(body);
+  return resilient(() => apiRaw(body));
+}
+async function apiRaw(body) {
   const { data, error } = await sb.functions.invoke(FN, { body });
   if (error) {
     let msg = error.message;
@@ -406,6 +452,25 @@ async function api(body) {
     throw new Error(msg);
   }
   return data;
+}
+// Notionへの保存。途中で通信が切れたら、戻ってから「もう保存できていないか」を確かめてから送り直す（二重保存を防ぐ）
+async function saveNoteApi(body) {
+  const t0 = Date.now();
+  for (let i = 0; ; i++) {
+    try { return await apiRaw(body); }
+    catch (e) {
+      if (!isNetErr(e) || i >= 3) throw e;
+      const interrupted = document.hidden || lastHiddenAt >= t0 - 1000;
+      if (!interrupted && !navigator.onLine) throw e;
+      await waitVisible(); await waitOnline(8000);
+      try {
+        const title = String(body.text || "").split("\n")[0].trim().slice(0, 60);
+        const r = await apiRaw({ action: "recent", databaseId: body.databaseId });
+        const hit = (r.pages || []).find((p) => Date.parse(p.created) >= t0 - 60000 && (title ? p.title.startsWith(title) : p.title === "（無題）"));
+        if (hit) return { ok: true, url: hit.url, id: hit.id };
+      } catch (e2) { if (!isNetErr(e2)) throw e2; }
+    }
+  }
 }
 function apiFile(action, file, name, extra = {}) {
   const fd = new FormData();
@@ -1263,10 +1328,12 @@ async function prepareImport(file) {
 async function transcribeAudio(a) {
   if (a.tooBig) throw new Error("録音が長すぎて文字起こしできません（25MBまで）");
   const parts = a.txBlobs || [a.blob];
-  const texts = new Array(parts.length).fill("");
+  // 済んだ分は覚えておく（途中で止まっても、やり直すときは残りだけ送る＝二重にお金がかからない）
+  if (!Array.isArray(a.txTexts) || a.txTexts.length !== parts.length) a.txTexts = new Array(parts.length).fill(null);
+  const texts = a.txTexts;
   const ext = a.txBlobs ? "wav" : a.ext;
   const hint = transcribeHint();
-  let done = 0, next = 0;
+  let done = texts.filter((t) => t != null).length, next = 0;
   const show = () => {
     const m = parts.length > 1 ? `文字起こし中（${done}/${parts.length} 完了）…` : "文字起こし中…";
     const f = parts.length > 1 ? done / parts.length : undefined;
@@ -1277,6 +1344,7 @@ async function transcribeAudio(a) {
   const worker = async () => {
     while (next < parts.length) {
       const i = next++;
+      if (texts[i] != null) continue;
       const r = await apiFile("transcribe", parts[i], `voice-${Date.now()}-${i}.${ext}`, { prompt: hint });
       texts[i] = String(r.text || "").trim();
       done++; show();
@@ -1392,7 +1460,7 @@ $("saveBtn").onclick = save;
 async function save() {
   if (state.saving) return;
   if (work) { blocked(); return; }
-  state.saving = true; state.saveStep = ""; updateSaveBtn();
+  state.saving = true; state.saveStep = ""; updateSaveBtn(); keepAwake(true);
   const meta = state.databases.find((d) => d.id === state.dbId);
   // いま画面にある内容を1件のノートとしてまとめる
   const note = {
@@ -1405,7 +1473,7 @@ async function save() {
     images: state.images.map((im) => im.file),
     audios: state.audios.filter((a) => a.keep || a.needsText || a.needsSummary)
       .map((a) => ({ blob: a.blob, ext: a.ext, sec: a.sec, keep: a.keep, needsText: !!a.needsText,
-        txBlobs: a.txBlobs, txSec: a.txSec, parts: a.parts, tooBig: a.tooBig,
+        txBlobs: a.txBlobs, txSec: a.txSec, txTexts: a.txTexts, parts: a.parts, tooBig: a.tooBig,
         summarize: !!a.summarize, needsSummary: !!a.needsSummary, pendingText: a.pendingText || "" })),
   };
   try {
@@ -1425,11 +1493,11 @@ async function save() {
       updateOutboxBadge();
     } catch (e2) {
       toast("保存できませんでした: " + (e2?.message || e2), true);
-      state.saving = false; state.saveStep = ""; busy(null); updateSaveBtn();
+      state.saving = false; state.saveStep = ""; busy(null); if (!work) keepAwake(false); updateSaveBtn();
       return;   // 端末にも保存できなかったときは、画面の内容を消さない
     }
   }
-  state.saving = false; state.saveStep = ""; busy(null);
+  state.saving = false; state.saveStep = ""; busy(null); if (!work) keepAwake(false);
   resetForm();
   updateSaveBtn();
 }
@@ -1484,7 +1552,7 @@ async function sendNote(note) {
     } catch (err) { if (isNetErr(err)) throw err; failed.push(`音声（${fmtSize(a.blob.size)}）`); }
   }
   saveStep("Notionに保存中…");
-  const res = await api({ action: "save", databaseId: note.dbId, text: applyDict(text), props: note.props, attachments });
+  const res = await saveNoteApi({ action: "save", databaseId: note.dbId, text: applyDict(text), props: note.props, attachments });
   note.text = text;
   return { url: res.url, failed };
 }
