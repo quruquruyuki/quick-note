@@ -287,7 +287,7 @@
 const SUPABASE_URL = "https://oqtyorwlrnrcyjxiassg.supabase.co";
 const SUPABASE_KEY = "sb_publishable_5KRsDfHG07lsUL7uUr6zpQ_2ehucxbJ"; // 公開用キー（ブラウザに置いてOK）
 const FN = "quick-note";
-const APP_VERSION = "2026.12.02-2";     // 更新のたびに変える
+const APP_VERSION = "2026.12.02-3";     // 更新のたびに変える
 const DEFAULT_DB_TITLE = "日報";          // 初回だけ、この名前のDBをデフォルトにする
 const AUTO_CHECK_ON_AUDIO = "音声";        // 録音したら、この名前のチェックボックスを自動でON
 // ── 録音しっぱなし防止 ──
@@ -1498,6 +1498,7 @@ async function save() {
     audios: state.audios.filter((a) => a.keep || a.needsText || a.needsSummary)
       .map((a) => ({ blob: a.blob, ext: a.ext, sec: a.sec, keep: a.keep, needsText: !!a.needsText,
         txBlobs: a.txBlobs, txSec: a.txSec, txTexts: a.txTexts, parts: a.parts, needsParts: a.needsParts, tooBig: a.tooBig,
+        partIds: a.partIds, partIdsAt: a.partIdsAt, partsStamp: a.partsStamp,
         summarize: !!a.summarize, needsSummary: !!a.needsSummary, pendingText: a.pendingText || "" })),
   };
   try {
@@ -1566,13 +1567,26 @@ async function sendNote(note) {
     }
     if (a.parts?.length) {
       // 声の部分だけを小さくした録音（分かれていれば「1of2」「2of2」の順に）
-      const stamp = Date.now();
-      for (const [i, p] of a.parts.entries()) {
-        saveStep(`録音を送信中 ${i + 1}/${a.parts.length}…`, i / a.parts.length);
-        const name = a.parts.length > 1 ? `voice-${stamp}-${i + 1}of${a.parts.length}.wav` : `voice-${stamp}.wav`;
-        try { const { id } = await apiFile("upload", p.blob, name); attachments.push({ id, kind: "audio", name }); }
-        catch (err) { if (isNetErr(err)) throw err; failed.push(`音声${i + 1}（${fmtSize(p.blob.size)}）`); }
-      }
+      // 3本ずつ同時に送る（並びは1of9, 2of9…の順のまま）。送り済みの分は覚えておき、やり直しでは送らない
+      const stamp = a.partsStamp || (a.partsStamp = Date.now());
+      const n = a.parts.length;
+      // Notionに送ったファイルは1時間以内にページに付けないと消えるので、古い送り済み記録は使わない
+      if (!Array.isArray(a.partIds) || a.partIds.length !== n || Date.now() - (a.partIdsAt || 0) > 45 * 60 * 1000) { a.partIds = new Array(n).fill(null); a.partIdsAt = Date.now(); }
+      let done = a.partIds.filter(Boolean).length, next = 0;
+      const show = () => saveStep(`録音をNotionに送信中（${done}/${n} 完了）…`, done / n);
+      show();
+      const worker = async () => {
+        while (next < n) {
+          const i = next++;
+          if (a.partIds[i]) continue;
+          const name = n > 1 ? `voice-${stamp}-${i + 1}of${n}.wav` : `voice-${stamp}.wav`;
+          try { const { id } = await apiFile("upload", a.parts[i].blob, name); a.partIds[i] = { id, name }; }
+          catch (err) { if (isNetErr(err)) throw err; failed.push(`音声${i + 1}（${fmtSize(a.parts[i].blob.size)}）`); }
+          done++; show();
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(3, n) }, worker));
+      for (const x of a.partIds) if (x) attachments.push({ id: x.id, kind: "audio", name: x.name });
       continue;
     }
     try {
