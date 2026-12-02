@@ -287,7 +287,7 @@
 const SUPABASE_URL = "https://oqtyorwlrnrcyjxiassg.supabase.co";
 const SUPABASE_KEY = "sb_publishable_5KRsDfHG07lsUL7uUr6zpQ_2ehucxbJ"; // 公開用キー（ブラウザに置いてOK）
 const FN = "quick-note";
-const APP_VERSION = "2026.12.02-1";     // 更新のたびに変える
+const APP_VERSION = "2026.12.02-2";     // 更新のたびに変える
 const DEFAULT_DB_TITLE = "日報";          // 初回だけ、この名前のDBをデフォルトにする
 const AUTO_CHECK_ON_AUDIO = "音声";        // 録音したら、この名前のチェックボックスを自動でON
 // ── 録音しっぱなし防止 ──
@@ -692,6 +692,7 @@ function renderAttachments() {
       <button class="play" data-play="${i}"><svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><path d="M7 4l13 8-13 8z"/></svg></button>
       <div class="meta">録音 ${i + 1}<small>${a.parts
         ? `声の部分${mmss(a.parts.reduce((t, p) => t + p.sec, 0))}だけ ・ ${a.parts.length}ファイル`
+        : a.needsParts ? `${mmss(a.sec)} ・ ${fmtSize(a.blob.size)}（保存するときに声の部分だけ小さくして付けます）`
         : `${mmss(a.sec)} ・ <span style="${a.blob.size > NOTION_FILE_LIMIT ? "color:var(--red)" : ""}">${fmtSize(a.blob.size)}${a.blob.size > NOTION_FILE_LIMIT ? " 上限超え" : ""}</span>`}${a.needsText ? " ・ 文字起こしは送信時に行います" : ""}</small></div>
       <label><input type="checkbox" class="toggle" data-keep="${i}" ${a.keep ? "checked" : ""}>Notionに保存</label>
       <button class="del" data-del-audio="${i}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
@@ -1185,6 +1186,19 @@ function normalizeAudio(file) {
   return { blob: new File([file], file.name, { type }), ext };
 }
 // 録音の長さ（秒）を調べる。わからなければファイルサイズから目安を出す
+// 録音の長さだけを素早く調べる（分からなければ null）
+function quickDuration(blob) {
+  return new Promise((resolve) => {
+    const a = new Audio(), url = URL.createObjectURL(blob);
+    let fin = false;
+    const done = (v) => { if (fin) return; fin = true; URL.revokeObjectURL(url); resolve(v); };
+    a.preload = "metadata";
+    a.onloadedmetadata = () => done(isFinite(a.duration) && a.duration > 0 ? a.duration : null);
+    a.onerror = () => done(null);
+    setTimeout(() => done(null), 3000);
+    a.src = url;
+  });
+}
 function audioDuration(blob) {
   return new Promise((resolve) => {
     const a = new Audio();
@@ -1298,6 +1312,16 @@ function toWav(samples, sr = SR) {
 // 取り込んだ録音を、文字起こし用に準備する（抜き出せなかったら元の録音をそのまま使う）
 async function prepareImport(file) {
   const { blob, ext } = normalizeAudio(file);
+  // 20分以内の録音は、議事録アプリと同じように元のファイルをそのまますぐ文字起こしに送る（いちばん速い）。
+  // iPhoneの中で無音を探す作業は、止め忘れなどの長い録音のときだけ
+  busy(`読み込み中（${fmtSize(blob.size)}）`);
+  const qd = await quickDuration(blob);
+  if (qd && qd <= 20 * 60 && blob.size <= 24 * 1024 * 1024) {
+    const audio = { blob, ext, sec: qd, txSec: qd, keep: isKeepAudio() };
+    // 4.7MBを超えるときの「Notionに付ける小さい録音」は、保存するときに作る
+    if (audio.keep && blob.size > ATTACH_LIMIT) audio.needsParts = true;
+    return audio;
+  }
   busy(`読み込み中（声の部分を探しています・${fmtSize(blob.size)}）`);
   let info = null;
   try { info = await extractSpeech(blob); } catch (e) { console.warn("extractSpeech", e); }
@@ -1473,7 +1497,7 @@ async function save() {
     images: state.images.map((im) => im.file),
     audios: state.audios.filter((a) => a.keep || a.needsText || a.needsSummary)
       .map((a) => ({ blob: a.blob, ext: a.ext, sec: a.sec, keep: a.keep, needsText: !!a.needsText,
-        txBlobs: a.txBlobs, txSec: a.txSec, txTexts: a.txTexts, parts: a.parts, tooBig: a.tooBig,
+        txBlobs: a.txBlobs, txSec: a.txSec, txTexts: a.txTexts, parts: a.parts, needsParts: a.needsParts, tooBig: a.tooBig,
         summarize: !!a.summarize, needsSummary: !!a.needsSummary, pendingText: a.pendingText || "" })),
   };
   try {
@@ -1533,6 +1557,13 @@ async function sendNote(note) {
     catch (err) { if (isNetErr(err)) throw err; failed.push("写真"); }
   }
   for (const a of (note.audios || []).filter((x) => x.keep)) {
+    if (a.needsParts && !a.parts?.length) {
+      saveStep("録音を小さくしています…");
+      try { const info = await extractSpeech(a.blob); if (info.speechSec > 0.5) a.parts = attachParts(info.speech); }
+      catch (e) { console.warn("parts", e); }
+      a.needsParts = false;
+      if (!a.parts?.length) { failed.push(`音声（${fmtSize(a.blob.size)}・大きすぎて付けられません）`); continue; }
+    }
     if (a.parts?.length) {
       // 声の部分だけを小さくした録音（分かれていれば「1of2」「2of2」の順に）
       const stamp = Date.now();
