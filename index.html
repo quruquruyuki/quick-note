@@ -287,7 +287,7 @@
 const SUPABASE_URL = "https://oqtyorwlrnrcyjxiassg.supabase.co";
 const SUPABASE_KEY = "sb_publishable_5KRsDfHG07lsUL7uUr6zpQ_2ehucxbJ"; // 公開用キー（ブラウザに置いてOK）
 const FN = "quick-note";
-const APP_VERSION = "2026.12.02-3";     // 更新のたびに変える
+const APP_VERSION = "2026.12.04-1";     // 更新のたびに変える
 const DEFAULT_DB_TITLE = "日報";          // 初回だけ、この名前のDBをデフォルトにする
 const AUTO_CHECK_ON_AUDIO = "音声";        // 録音したら、この名前のチェックボックスを自動でON
 // ── 録音しっぱなし防止 ──
@@ -912,24 +912,29 @@ function addSummaryUsage(usd) {
 // ===== 取り込んだ録音をAIでまとめる（議事録アプリの「医師面談」と同じ形）=====
 const isImportSummary = () => store.get("qn.importSummary") !== false;
 const isKeepAudio = () => store.get("qn.keepAudio") !== false;   // 録音もNotionに保存する（最初の状態）
+// 文を句点でつなぐ（「／」は使わない）
+const endDot = (t) => /[。！？!?」』]$/.test(t) ? t : t + "。";
+const joinSentences = (list) => list.map((t) => endDot(String(t).replace(/\s*／\s*/g, "。").trim())).join("");
+// Veeva用の文はかっこを使わない（「A（B）」→「A、B」）
+const noParens = (t) => String(t).replace(/\s*[（(]\s*/g, "、").replace(/\s*[）)]\s*/g, "、").replace(/、+/g, "、").replace(/、([。、])/g, "$1").replace(/、$/gm, "");
 async function summarizeToText(transcript) {
   const fixed = applyDict(transcript);
   const r = await api({ action: "summarize", transcript: fixed, names: knownNames().slice(0, 80), terms: hintWords().slice(0, 120).join("、") });
   addSummaryUsage(r.usd);
   const x = r.result || {};
-  const arr = (v) => (Array.isArray(v) ? v : []).map((t) => String(t ?? "").trim()).filter(Boolean);
+  const arr = (v) => (Array.isArray(v) ? v : []).map((t) => String(t ?? "").replace(/\s*／\s*/g, "。").trim()).filter(Boolean);
   const sec = (h, lines) => lines.length ? [`## ${h}`, ...lines.map((t) => "- " + t)].join("\n") : "";
   const title = applyDict(String(x.facility || "").trim()) || splitTitle(fixed).title;
   const parts = [
     x.doctor ? String(x.doctor).trim() : "",
     x.summary ? `## 要約\n${String(x.summary).trim()}` : "",
-    (Array.isArray(x.topics) && x.topics.length) ? ["## 話題", ...x.topics.map((t) => `- ${[String(t.heading || "").trim(), arr(t.points).join("／")].filter(Boolean).join("：")}`)].join("\n") : "",
+    (Array.isArray(x.topics) && x.topics.length) ? ["## 話題", ...x.topics.map((t) => `- ${[String(t.heading || "").trim(), joinSentences(arr(t.points))].filter(Boolean).join("：")}`)].join("\n") : "",
     sec("先生の反応", arr(x.reaction)),
     sec("処方の状況", arr(x.usage)),
     sec("依頼・宿題", arr(x.requests)),
     arr(x.next).length ? ["## 次回", ...arr(x.next).map((t) => "[ ] " + t)].join("\n") : "",
     sec("⚠️ 副作用の可能性", arr(x.ae)),
-    x.veeva ? `## Veeva用\n${String(x.veeva).trim()}` : "",
+    x.veeva ? `## Veeva用\n${noParens(String(x.veeva).trim())}` : "",
     `## 文字起こし\n${fixed.trim()}`,
   ].filter(Boolean);
   return applyDict(title + "\n" + parts.join("\n\n"));
