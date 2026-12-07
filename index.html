@@ -287,7 +287,7 @@
 const SUPABASE_URL = "https://oqtyorwlrnrcyjxiassg.supabase.co";
 const SUPABASE_KEY = "sb_publishable_5KRsDfHG07lsUL7uUr6zpQ_2ehucxbJ"; // 公開用キー（ブラウザに置いてOK）
 const FN = "quick-note";
-const APP_VERSION = "2026.12.04-1";     // 更新のたびに変える
+const APP_VERSION = "2026.12.07-1";     // 更新のたびに変える
 const DEFAULT_DB_TITLE = "日報";          // 初回だけ、この名前のDBをデフォルトにする
 const AUTO_CHECK_ON_AUDIO = "音声";        // 録音したら、この名前のチェックボックスを自動でON
 // ── 録音しっぱなし防止 ──
@@ -911,7 +911,8 @@ function addSummaryUsage(usd) {
 
 // ===== 取り込んだ録音をAIでまとめる（議事録アプリの「医師面談」と同じ形）=====
 const isImportSummary = () => store.get("qn.importSummary") !== false;
-const isKeepAudio = () => store.get("qn.keepAudio") !== false;   // 録音もNotionに保存する（最初の状態）
+const isKeepAudio = () => store.get("qn.keepAudio") !== false;
+const isTrimSilence = () => store.get("qn.trimSilence") === true;   // 20分以内の録音も無音を切って節約する（少し遅くなる）   // 録音もNotionに保存する（最初の状態）
 // 文を句点でつなぐ（「／」は使わない）
 const endDot = (t) => /[。！？!?」』]$/.test(t) ? t : t + "。";
 const joinSentences = (list) => list.map((t) => endDot(String(t).replace(/\s*／\s*/g, "。").trim())).join("");
@@ -1321,7 +1322,7 @@ async function prepareImport(file) {
   // iPhoneの中で無音を探す作業は、止め忘れなどの長い録音のときだけ
   busy(`読み込み中（${fmtSize(blob.size)}）`);
   const qd = await quickDuration(blob);
-  if (qd && qd <= 20 * 60 && blob.size <= 24 * 1024 * 1024) {
+  if (qd && qd <= 20 * 60 && blob.size <= 24 * 1024 * 1024 && !isTrimSilence()) {
     const audio = { blob, ext, sec: qd, txSec: qd, keep: isKeepAudio() };
     // 4.7MBを超えるときの「Notionに付ける小さい録音」は、保存するときに作る
     if (audio.keep && blob.size > ATTACH_LIMIT) audio.needsParts = true;
@@ -1818,6 +1819,7 @@ $("sheetBody").addEventListener("click", (e) => {
 });
 $("sheetBody").addEventListener("change", (e) => {
   if (e.target.id === "autoFocusToggle") { store.set("qn.autoFocus", e.target.checked); return; }
+  if (e.target.id === "trimSilenceToggle") { store.set("qn.trimSilence", e.target.checked); return; }
   if (e.target.id === "keepAudioToggle") { store.set("qn.keepAudio", e.target.checked); return; }
   if (e.target.id === "importSummaryToggle") { store.set("qn.importSummary", e.target.checked); return; }
   if (e.target.id === "kampoHintToggle") { store.set("qn.kampoHint", e.target.checked); liveKey = null; prefetchLiveKey(); return; }
@@ -1958,6 +1960,8 @@ function renderSettings() {
       <span class="t">録音だけ・止めたら文字起こし<br><span class="s">約${fmtYen(PRICE_FILE_PER_MIN * YEN_PER_USD)}/分・安い（話している間は文字が出ない）</span></span></button>
     <div class="item"><span class="t" style="white-space:normal">録音もNotionに保存する<br><span class="s">ファイルのプロパティに入れます。4.7MBを超えたら声の部分だけを4.7MBずつに分けます</span></span>
       <input type="checkbox" class="toggle" id="keepAudioToggle" ${isKeepAudio() ? "checked" : ""}></div>
+    <div class="item"><span class="t" style="white-space:normal">無音を切って節約する<br><span class="s">20分以内の録音も、無音の部分を切ってから文字起こしします。料金は少し安くなりますが、取り込みが遅くなります（20分を超える録音はいつも切ります）</span></span>
+      <input type="checkbox" class="toggle" id="trimSilenceToggle" ${isTrimSilence() ? "checked" : ""}></div>
     <div class="item"><span class="t" style="white-space:normal">録音をAIでまとめる<br><span class="s">要約・話題・先生の反応・次回・Veeva用の文など（1件 約3〜5円）</span></span>
       <input type="checkbox" class="toggle" id="importSummaryToggle" ${isImportSummary() ? "checked" : ""}></div>
     <div class="sep"></div>
