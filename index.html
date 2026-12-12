@@ -146,7 +146,7 @@
   .tool { width: 52px; height: 56px; border-radius: 14px; border: 1px solid var(--line); display: flex; align-items: center; justify-content: center; color: var(--ink2); background: #fff; }
   .tool:active { background: var(--hover); }
   /* 読み込み・文字起こし・まとめ・保存の途中は、ほかのボタンを薄くして押しても何も起こらないように */
-  body.working .tool, body.working #clearBtn, body.working #dbBtn { opacity: .35; }
+  body.working .tool, body.working #clearBtn, body.working #batchBtn, body.working #dbBtn { opacity: .35; }
   body.working #saveBtn:not(:disabled) { opacity: .45; }
   #recBtn .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--red); position: absolute; top: 11px; right: 11px; }
   #recBtn { position: relative; }
@@ -240,6 +240,9 @@
       <svg class="chev" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 9l6 6 6-6"/></svg>
     </button>
     <div class="spacer"></div>
+    <button class="icon-btn" id="batchBtn" aria-label="録音をまとめて入力">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3.5" width="13" height="13" rx="2.5"/><path d="M8 20.5h10.5a2.5 2.5 0 0 0 2.5-2.5V7.5"/><path d="M7 8v4M9.5 6.5v7M12 8.5v3"/></svg>
+    </button>
     <button class="icon-btn" id="clearBtn" aria-label="クリア" disabled>
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M16 3.5l4.5 4.5-9.5 9.5H6.5L3.5 14.5z"/><path d="M10.5 9l4.5 4.5M6.5 17.5H21"/></svg>
     </button>
@@ -297,7 +300,7 @@
 const SUPABASE_URL = "https://oqtyorwlrnrcyjxiassg.supabase.co";
 const SUPABASE_KEY = "sb_publishable_5KRsDfHG07lsUL7uUr6zpQ_2ehucxbJ"; // 公開用キー（ブラウザに置いてOK）
 const FN = "quick-note";
-const APP_VERSION = "2026.12.12-3";     // 更新のたびに変える
+const APP_VERSION = "2026.12.12-4";     // 更新のたびに変える
 const DEFAULT_DB_TITLE = "日報";          // 初回だけ、この名前のDBをデフォルトにする
 const AUTO_CHECK_ON_AUDIO = "音声";        // 録音したら、この名前のチェックボックスを自動でON
 // ── 録音しっぱなし防止 ──
@@ -1199,6 +1202,11 @@ $("audioInput").addEventListener("change", async (e) => {
 });
 
 // ===== まとめて入力（1日の終わりに、施設名と録音を組にして一気に保存）=====
+$("batchBtn").onclick = () => {
+  if (blocked()) return;
+  if (!batchRows.length) batchRows = [{ name: "", file: null, when: null, sec: 0 }];
+  renderBatch();
+};
 let batchRows = [];   // { name, file, when, sec }
 let batchPickRow = null;   // 1行だけ録音を選ぶときの行番号
 const fmtWhen = (d) => `${d.getMonth() + 1}/${d.getDate()} ${d.getHours()}:${String(d.getMinutes()).padStart(2, "0")}`;
@@ -1939,7 +1947,6 @@ $("sheetBody").addEventListener("click", (e) => {
     toast("最初の一覧に戻しました" + (added ? `（自分で足した${added}件は消えました）` : ""));
     return;
   }
-  if (e.target.closest("#openBatch")) { if (blocked()) return; if (!batchRows.length) batchRows = [{ name: "", file: null, when: null, sec: 0 }]; renderBatch(); return; }
   if (e.target.closest("#openWords")) { wordsQuery = ""; renderWords(); return; }
   if (e.target.closest("#wordsBack")) { renderSettings(); return; }
   const star = e.target.closest("[data-star]");
@@ -2061,9 +2068,7 @@ $("sheetBody").addEventListener("keydown", (e) => {
 });
 
 function renderSettings() {
-  openSheet(`<button class="item" id="openBatch" style="margin-bottom:6px"><span class="ic"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 6h10M4 12h10M4 18h10M18 8v8M15 13l3 3 3-3"/></svg></span>
-      <span class="t" style="white-space:normal">録音をまとめて入力<br><span class="s">1日の終わりに、施設名と録音を組にして一気に保存</span></span></button>
-    <h2>データベース<button class="close">完了</button></h2>
+  openSheet(`<h2>データベース<button class="close">完了</button></h2>
     <p class="muted">★ 起動時に開く　／　チェック 切り替えに表示</p>
     ${state.databases.map((d) => `<div class="item">
       <button class="star ${d.id === state.defaultId ? "on" : ""}" data-star="${d.id}">${d.id === state.defaultId ? "★" : "☆"}</button>
