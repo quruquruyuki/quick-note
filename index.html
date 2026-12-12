@@ -193,6 +193,15 @@
   .dict-add { display: grid; gap: 8px; margin: 4px 10px 8px; }
   .dict-add input { width: 100%; font-size: 16px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--field); outline: none; }
   .del-dict { color: var(--faint); padding: 6px; }
+  .b-row { border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; margin: 0 6px 8px; }
+  .b-top { display: flex; align-items: center; gap: 6px; }
+  .b-top .no { color: var(--faint); font-size: 12px; width: 18px; flex: none; }
+  .b-top input { flex: 1; min-width: 0; font-size: 16px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--field); outline: none; }
+  .b-file { margin-top: 6px; font-size: var(--fs-sub); color: var(--sub); display: flex; align-items: center; gap: 8px; }
+  .b-file button { color: var(--ink2); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; font-size: var(--fs-sub); }
+  .b-file .when { color: var(--ink2); font-weight: 600; }
+  .b-actions { display: flex; gap: 8px; padding: 4px 6px 10px; flex-wrap: wrap; }
+  .b-actions button { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; font-size: var(--fs-sub); color: var(--ink2); }
   .w-row { display: flex; align-items: center; gap: 6px; padding: 2px 6px 2px 10px; }
   .w-row input { flex: 1; min-width: 0; font-size: 16px; padding: 8px 10px; border: 1px solid transparent; border-radius: 8px; background: transparent; color: var(--ink2); outline: none; }
   .w-row input:focus { border-color: var(--line); background: var(--field); }
@@ -267,6 +276,7 @@
   </div>
   <input type="file" id="photoInput" accept="image/*" multiple class="hidden">
   <input type="file" id="audioInput" accept=".m4a,.mp3,.wav,.aac,.caf,.mp4a" multiple class="hidden">
+  <input type="file" id="batchInput" accept=".m4a,.mp3,.wav,.aac,.caf,.mp4a" multiple class="hidden">
 </section>
 
 <div id="recPanel" class="hidden">
@@ -287,7 +297,7 @@
 const SUPABASE_URL = "https://oqtyorwlrnrcyjxiassg.supabase.co";
 const SUPABASE_KEY = "sb_publishable_5KRsDfHG07lsUL7uUr6zpQ_2ehucxbJ"; // 公開用キー（ブラウザに置いてOK）
 const FN = "quick-note";
-const APP_VERSION = "2026.12.12-2";     // 更新のたびに変える
+const APP_VERSION = "2026.12.12-3";     // 更新のたびに変える
 const DEFAULT_DB_TITLE = "日報";          // 初回だけ、この名前のDBをデフォルトにする
 const AUTO_CHECK_ON_AUDIO = "音声";        // 録音したら、この名前のチェックボックスを自動でON
 // ── 録音しっぱなし防止 ──
@@ -1184,7 +1194,88 @@ $("audioInput").addEventListener("change", async (e) => {
   e.target.value = "";
   if (!files.length) return;
   if (files.length === 1) return importOne(files[0]);
-  return importMany(files);
+  // 何件かまとめて選んだときは、施設名を入れる「まとめて入力」画面へ
+  batchRows = []; await addBatchFiles(files); renderBatch();
+});
+
+// ===== まとめて入力（1日の終わりに、施設名と録音を組にして一気に保存）=====
+let batchRows = [];   // { name, file, when, sec }
+let batchPickRow = null;   // 1行だけ録音を選ぶときの行番号
+const fmtWhen = (d) => `${d.getMonth() + 1}/${d.getDate()} ${d.getHours()}:${String(d.getMinutes()).padStart(2, "0")}`;
+async function fileInfo(f) {
+  const sec = (await quickDuration(f)) || 0;
+  return { file: f, sec, when: await recStartOf(f, sec) };
+}
+// 録音を足す。施設名だけ入っていて録音がまだの行に、録音した時刻の早い順に入れていく
+async function addBatchFiles(files) {
+  const infos = await Promise.all([...files].map(fileInfo));
+  infos.sort((a, b) => a.when - b.when);
+  for (const info of infos) {
+    const empty = batchRows.find((r) => !r.file);
+    if (empty) Object.assign(empty, info); else batchRows.push({ name: "", ...info });
+  }
+}
+function renderBatch() {
+  const names = knownNames().slice(0, 300);
+  const ready = batchRows.filter((r) => r.file);
+  const totalSec = ready.reduce((t, r) => t + (r.sec || 0), 0);
+  const keep = $("sheetBody").dataset.view === "batch" ? $("sheetBody").scrollTop : 0;
+  openSheet(`<h2>まとめて入力<button class="close">閉じる</button></h2>
+    <p class="muted">施設名と録音を組にして、${esc(state.schema?.title || "日報")}に1件ずつ保存します。施設名を先に並べてから「録音をまとめて選ぶ」を押すと、録音した時刻の早い順に上から入ります。施設名が空の行は、AIが録音から施設名を探します。</p>
+    <datalist id="facilityList">${names.map((n) => `<option value="${esc(n)}">`).join("")}</datalist>
+    ${batchRows.map((r, i) => `<div class="b-row">
+      <div class="b-top"><span class="no">${i + 1}</span>
+        <input data-bname="${i}" list="facilityList" placeholder="施設名" value="${esc(r.name)}" autocomplete="off">
+        <button class="del-dict" data-bdel="${i}" aria-label="この行を消す">${X_ICON}</button></div>
+      <div class="b-file">${r.file
+        ? `<span class="when">${fmtWhen(r.when)}</span><span>${mmss(r.sec)}・${fmtSize(r.file.size)}</span><button data-bpick="${i}">変える</button>`
+        : `<button data-bpick="${i}">録音を選ぶ</button>`}</div>
+    </div>`).join("")}
+    <div class="b-actions">
+      <button id="batchAddRow">＋ 施設を足す</button>
+      <button id="batchPickAll">録音をまとめて選ぶ</button>
+    </div>
+    <button class="primary" id="batchGo" style="width:calc(100% - 12px);margin:4px 6px 12px" ${ready.length ? "" : "disabled"}>
+      ${ready.length ? `${ready.length}件を保存する（録音 計${mmss(totalSec)}・約${fmtYen(yen(totalSec, PRICE_FILE_PER_MIN))}＋まとめ）` : "録音を選んでください"}</button>`);
+  $("sheetBody").dataset.view = "batch";
+  $("sheetBody").scrollTop = keep;
+}
+$("sheetBody").addEventListener("input", (e) => {
+  const i = e.target.dataset?.bname;
+  if (i !== undefined && batchRows[+i]) batchRows[+i].name = e.target.value;
+});
+$("batchInput").addEventListener("change", async (e) => {
+  const files = [...e.target.files];
+  e.target.value = "";
+  if (!files.length) return;
+  if (batchPickRow != null && batchRows[batchPickRow]) {
+    Object.assign(batchRows[batchPickRow], await fileInfo(files[0]));
+    if (files.length > 1) await addBatchFiles(files.slice(1));
+  } else await addBatchFiles(files);
+  batchPickRow = null;
+  renderBatch();
+});
+$("sheetBody").addEventListener("click", async (e) => {
+  if ($("sheetBody").dataset.view !== "batch") return;
+  const del = e.target.closest("[data-bdel]");
+  if (del) { batchRows.splice(+del.dataset.bdel, 1); renderBatch(); return; }
+  const pick = e.target.closest("[data-bpick]");
+  if (pick) { batchPickRow = +pick.dataset.bpick; $("batchInput").removeAttribute("multiple"); $("batchInput").click(); return; }
+  if (e.target.closest("#batchPickAll")) { batchPickRow = null; $("batchInput").setAttribute("multiple", ""); $("batchInput").click(); return; }
+  if (e.target.closest("#batchAddRow")) {
+    batchRows.push({ name: "", file: null, when: null, sec: 0 }); renderBatch();
+    const ins = $("sheetBody").querySelectorAll("[data-bname]"); ins[ins.length - 1]?.focus();
+    return;
+  }
+  if (e.target.closest("#batchGo")) {
+    const rows = batchRows.filter((r) => r.file);
+    if (!rows.length || blocked()) return;
+    const noName = batchRows.filter((r) => r.name.trim() && !r.file).length;
+    if (noName && !confirm(`録音が選ばれていない施設が${noName}件あります。録音のある${rows.length}件だけ保存しますか？`)) return;
+    closeSheet();
+    batchRows = [];
+    await importMany(rows.map((r) => r.file), rows.map((r) => r.name.trim()));
+  }
 });
 
 // ファイルの拡張子と、Notion・文字起こしが受け付ける形式にそろえる
@@ -1484,12 +1575,12 @@ async function importOneInner(file) {
   renderAttachments(); renderProps(); updateSaveBtn(); saveDraft();
 }
 
-async function importMany(files) {
+async function importMany(files, names = []) {
   if (!state.schema) return;
   beginWork();
-  try { await importManyInner(files); } finally { endWork(); busy(null); }
+  try { await importManyInner(files, names); } finally { endWork(); busy(null); }
 }
-async function importManyInner(files) {
+async function importManyInner(files, names = []) {
   const meta = state.databases.find((d) => d.id === state.dbId);
   const dp = state.schema.properties.find((p) => p.type === "date");
   const audioCheck = state.schema.properties.find((p) => p.type === "checkbox" && p.name === AUTO_CHECK_ON_AUDIO);
@@ -1510,7 +1601,7 @@ async function importManyInner(files) {
       createdAt: f.lastModified || Date.now(),
       dbId: state.dbId,
       dbTitle: meta?.title || state.schema.title || "",
-      text: "",
+      text: applyDict(names[fi] || ""),   // 施設名（1行目）。空ならAIが録音から探す
       props,
       images: [],
       audios: [{ ...a, needsText: a.txSec !== 0 && !a.tooBig, summarize: isImportSummary() }],
@@ -1848,6 +1939,7 @@ $("sheetBody").addEventListener("click", (e) => {
     toast("最初の一覧に戻しました" + (added ? `（自分で足した${added}件は消えました）` : ""));
     return;
   }
+  if (e.target.closest("#openBatch")) { if (blocked()) return; if (!batchRows.length) batchRows = [{ name: "", file: null, when: null, sec: 0 }]; renderBatch(); return; }
   if (e.target.closest("#openWords")) { wordsQuery = ""; renderWords(); return; }
   if (e.target.closest("#wordsBack")) { renderSettings(); return; }
   const star = e.target.closest("[data-star]");
@@ -1969,7 +2061,9 @@ $("sheetBody").addEventListener("keydown", (e) => {
 });
 
 function renderSettings() {
-  openSheet(`<h2>データベース<button class="close">完了</button></h2>
+  openSheet(`<button class="item" id="openBatch" style="margin-bottom:6px"><span class="ic"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 6h10M4 12h10M4 18h10M18 8v8M15 13l3 3 3-3"/></svg></span>
+      <span class="t" style="white-space:normal">録音をまとめて入力<br><span class="s">1日の終わりに、施設名と録音を組にして一気に保存</span></span></button>
+    <h2>データベース<button class="close">完了</button></h2>
     <p class="muted">★ 起動時に開く　／　チェック 切り替えに表示</p>
     ${state.databases.map((d) => `<div class="item">
       <button class="star ${d.id === state.defaultId ? "on" : ""}" data-star="${d.id}">${d.id === state.defaultId ? "★" : "☆"}</button>
