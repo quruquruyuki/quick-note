@@ -287,7 +287,7 @@
 const SUPABASE_URL = "https://oqtyorwlrnrcyjxiassg.supabase.co";
 const SUPABASE_KEY = "sb_publishable_5KRsDfHG07lsUL7uUr6zpQ_2ehucxbJ"; // 公開用キー（ブラウザに置いてOK）
 const FN = "quick-note";
-const APP_VERSION = "2026.12.12-1";     // 更新のたびに変える
+const APP_VERSION = "2026.12.12-2";     // 更新のたびに変える
 const DEFAULT_DB_TITLE = "日報";          // 初回だけ、この名前のDBをデフォルトにする
 const AUTO_CHECK_ON_AUDIO = "音声";        // 録音したら、この名前のチェックボックスを自動でON
 // ── 録音しっぱなし防止 ──
@@ -1392,15 +1392,56 @@ const trimNote = (a) => a.txSec != null && a.sec - a.txSec > 5
 
 // 録音を始めた日時。ファイル名に日時があればそれ（例: 2026-11-18 10-23-45.m4a）、
 // なければファイルの更新日時（＝録音が終わった時刻）から録音の長さを引く
-function recStartOf(f, sec) {
-  const m = /(20\d{2})[-_.]?(\d{2})[-_.]?(\d{2})[ T_-]+(\d{2})[-_.:h]?(\d{2})/.exec(f.name || "");
+// 録音ファイル（m4a）の中に書かれている「録音した日時」を読む（mvhdボックスの作成日時）。
+// Apple Watchで録った録音は、iPhoneに届いた時刻がファイルの日時になってしまうので、こちらを優先する
+async function m4aCreated(blob) {
+  try {
+    if (!/\.(m4a|mp4|mov|aac|caf)$/i.test(blob.name || "") && !/mp4|m4a|aac|quicktime/i.test(blob.type || "")) return null;
+    const buf = new DataView(await blob.arrayBuffer());
+    const find = (start, end, type) => {
+      for (let o = start; o + 8 <= end;) {
+        let size = buf.getUint32(o), hdr = 8;
+        const t = String.fromCharCode(buf.getUint8(o + 4), buf.getUint8(o + 5), buf.getUint8(o + 6), buf.getUint8(o + 7));
+        if (size === 1) { size = Number(buf.getBigUint64(o + 8)); hdr = 16; } else if (size === 0) size = end - o;
+        if (size < hdr) return null;
+        if (t === type) return { o, hdr, size };
+        o += size;
+      }
+      return null;
+    };
+    const moov = find(0, buf.byteLength, "moov");
+    if (!moov) return null;
+    const mvhd = find(moov.o + moov.hdr, moov.o + moov.size, "mvhd");
+    if (!mvhd) return null;
+    const p = mvhd.o + mvhd.hdr, ver = buf.getUint8(p);
+    const secs = ver === 1 ? Number(buf.getBigUint64(p + 4)) : buf.getUint32(p + 4);
+    const d = new Date((secs - 2082844800) * 1000);   // 1904年1月1日からの秒数
+    return d.getFullYear() >= 2015 && d.getTime() <= Date.now() + 86400000 ? d : null;
+  } catch { return null; }
+}
+async function recStartOf(f, sec) {
+  const name = f.name || "";
+  // 1. ファイル名に日付と時刻がある（例: 2026-11-18 10-23-45.m4a）
+  const m = /(20\d{2})[-_.]?(\d{2})[-_.]?(\d{2})[ T_-]+(\d{2})[-_.:h]?(\d{2})/.exec(name);
   if (m) {
     const d = new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]);
     if (!isNaN(d) && d.getMonth() === +m[2] - 1) return d;
   }
-  return new Date((f.lastModified || Date.now()) - Math.round((sec || 0) * 1000));
+  // 2. 録音ファイルの中の作成日時
+  const created = await m4aCreated(f);
+  if (created) return created;
+  // 3. ファイル名が時刻だけ（Just Press Recordは「14-23-05.m4a」）→ 日付はファイルの日時から
+  const base = new Date((f.lastModified || Date.now()) - Math.round((sec || 0) * 1000));
+  const t = /^(\d{1,2})[-_.:](\d{2})(?:[-_.:](\d{2}))?/.exec(name);
+  if (t && +t[1] < 24 && +t[2] < 60) {
+    const d = new Date(base.getFullYear(), base.getMonth(), base.getDate(), +t[1], +t[2], +(t[3] || 0));
+    if (d.getTime() > (f.lastModified || Date.now()) + 60000) d.setDate(d.getDate() - 1);   // 日をまたいだ
+    return d;
+  }
+  // 4. ファイルの更新日時（＝録音が終わった時刻）から録音の長さを引く
+  return base;
 }
-const fileDate = (f, sec) => isoLocal(recStartOf(f, sec));
+const fileDate = async (f, sec) => isoLocal(await recStartOf(f, sec));
 
 async function importOne(file) {
   beginWork();
@@ -1412,7 +1453,7 @@ async function importOneInner(file) {
   audio.url = URL.createObjectURL(audio.blob);
   // 録音を始めた日時を日付プロパティに入れる
   const dp = state.schema?.properties.find((p) => p.type === "date");
-  if (dp) state.values[dp.name] = fileDate(file, audio.sec);
+  if (dp) state.values[dp.name] = await fileDate(file, audio.sec);
   try {
     if (audio.txSec === 0) { toast("声が見つかりませんでした（録音は添付しておきます）", true); }
     else {
@@ -1460,7 +1501,7 @@ async function importManyInner(files) {
     const a = await prepareImport(f);
     total += a.sec; speech += a.txSec ?? a.sec;
     const props = {};
-    if (dp) props[dp.name] = fileDate(f, a.sec);
+    if (dp) props[dp.name] = await fileDate(f, a.sec);
     if (audioCheck) props[audioCheck.name] = true;
     const nid = `n${Date.now()}${Math.random().toString(36).slice(2, 6)}`;
     ids.push(nid);
