@@ -287,7 +287,7 @@
 const SUPABASE_URL = "https://oqtyorwlrnrcyjxiassg.supabase.co";
 const SUPABASE_KEY = "sb_publishable_5KRsDfHG07lsUL7uUr6zpQ_2ehucxbJ"; // 公開用キー（ブラウザに置いてOK）
 const FN = "quick-note";
-const APP_VERSION = "2026.12.07-1";     // 更新のたびに変える
+const APP_VERSION = "2026.12.12-1";     // 更新のたびに変える
 const DEFAULT_DB_TITLE = "日報";          // 初回だけ、この名前のDBをデフォルトにする
 const AUTO_CHECK_ON_AUDIO = "音声";        // 録音したら、この名前のチェックボックスを自動でON
 // ── 録音しっぱなし防止 ──
@@ -916,6 +916,8 @@ const isTrimSilence = () => store.get("qn.trimSilence") === true;   // 20分以�
 // 文を句点でつなぐ（「／」は使わない）
 const endDot = (t) => /[。！？!?」』]$/.test(t) ? t : t + "。";
 const joinSentences = (list) => list.map((t) => endDot(String(t).replace(/\s*／\s*/g, "。").trim())).join("");
+// Veeva用の文には、有害事象・副作用にふれた文を入れない（「有害事象の情報なし」なども含めて消す）
+const noAE = (t) => String(t).split(/(?<=[。\n])/).filter((x) => !/有害事象|副作用|AE報告|安全性情報/.test(x)).join("").trim();
 // Veeva用の文はかっこを使わない（「A（B）」→「A、B」）
 const noParens = (t) => String(t).replace(/\s*[（(]\s*/g, "、").replace(/\s*[）)]\s*/g, "、").replace(/、+/g, "、").replace(/、([。、])/g, "$1").replace(/、$/gm, "");
 async function summarizeToText(transcript) {
@@ -935,7 +937,7 @@ async function summarizeToText(transcript) {
     sec("依頼・宿題", arr(x.requests)),
     arr(x.next).length ? ["## 次回", ...arr(x.next).map((t) => "[ ] " + t)].join("\n") : "",
     sec("⚠️ 副作用の可能性", arr(x.ae)),
-    x.veeva ? `## Veeva用\n${noParens(String(x.veeva).trim())}` : "",
+    x.veeva ? `## Veeva用\n${noAE(noParens(String(x.veeva).trim()))}` : "",
     `## 文字起こし\n${fixed.trim()}`,
   ].filter(Boolean);
   return applyDict(title + "\n" + parts.join("\n\n"));
