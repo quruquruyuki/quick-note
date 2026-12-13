@@ -275,6 +275,9 @@
       <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg>
       <span class="dot"></span>
     </button>
+    <button class="tool hidden" id="copipeBtn" aria-label="コピペへ送る">
+      <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><rect x="3.5" y="3.5" width="17" height="17" rx="4"/><path d="M9 7.6a1.2 1.2 0 1 0-1.2 1.2H10V7.6a1.2 1.2 0 1 0 1.2 1.2H9M9 7.6v1.2" stroke-width="1.1"/><path d="M16.2 11.4a3.6 3.6 0 1 0 0 4.2" stroke-width="2" stroke-linecap="round"/></svg>
+    </button>
     <button id="saveBtn" disabled>保存</button>
   </div>
   <input type="file" id="photoInput" accept="image/*" multiple class="hidden">
@@ -721,6 +724,7 @@ function updateSaveBtn() {
   $("saveBtn").disabled = state.saving || !state.schema || !has;
   $("saveBtn").textContent = state.saving ? (state.saveStep || "保存中…") : "保存";
   $("clearBtn").disabled = state.saving || !hasAnyInput();
+  $("copipeBtn").classList.toggle("hidden", !veevaParts(getText()).veeva);
 }
 // 何か入力されているか（クリアボタンを押せるか）
 function hasAnyInput() {
@@ -959,7 +963,7 @@ async function summarizeToText(transcript) {
 function placeSummary(text) {
   if (!getText().trim()) { setText(text); }
   else { const [, ...rest] = text.split("\n"); insertText(rest.join("\n")); }
-  autoGrow(); saveDraft();
+  autoGrow(); saveDraft(); updateSaveBtn();
 }
 
 // 録音の状態表示：つながるまでは「準備中」、つながったら「話してください」
@@ -1632,6 +1636,50 @@ function insertText(t) {
   if (t) b.value = b.value.trim() ? b.value.replace(/\s+$/, "") + "\n" + t : t;
   autoGrow(); updateSaveBtn(); saveDraft();
 }
+
+// ===== コピペアプリへ送る（Veeva入力用）=====
+// まとめから「施設名・先生・Veeva用・次回」を取り出し、コピペの専用セット「Veeva（最新）」を毎回上書きする
+const COPIPE_URL = "https://quruquruyuki.github.io/Copipe/";
+function veevaParts(text) {
+  const lines = String(text || "").split("\n");
+  const facility = (lines[0] || "").trim();
+  const second = (lines[1] || "").trim();
+  const doctor = second && !second.startsWith("#") ? second : "";
+  const sec = (name) => {
+    const m = String(text || "").match(new RegExp("(?:^|\\n)## " + name + "\\n([\\s\\S]*?)(?=\\n## |$)"));
+    return m ? m[1].trim() : "";
+  };
+  const veeva = sec("Veeva用");
+  const next = sec("次回").split("\n").map((l) => l.replace(/^\[[ xX]\]\s*/, "").replace(/^-\s*/, "").trim()).filter(Boolean).join("\n");
+  return { facility, doctor, veeva, next };
+}
+async function sendToCopipe() {
+  const p = veevaParts(getText());
+  if (!p.veeva) { toast("「## Veeva用」が見つかりません", true); return; }
+  const btn = $("copipeBtn"); btn.disabled = true;
+  try {
+    const now = new Date().toISOString();
+    let { data: set, error } = await sb.from("cp_sets").select("id").eq("kind", "veeva-latest").maybeSingle();
+    if (error) throw error;
+    if (!set) {
+      const r = await sb.from("cp_sets").insert({ name: "Veeva（最新）", kind: "veeva-latest", position: -1, filled_at: now }).select("id").single();
+      if (r.error) throw r.error; set = r.data;
+    } else {
+      const r = await sb.from("cp_sets").update({ filled_at: now }).eq("id", set.id);
+      if (r.error) throw r.error;
+    }
+    const d = await sb.from("cp_items").delete().eq("set_id", set.id);
+    if (d.error) throw d.error;
+    const items = [["施設名", p.facility], ["先生", p.doctor], ["Veeva用", p.veeva], ["次回", p.next]]
+      .filter(([, body]) => body).map(([title, body], i) => ({ set_id: set.id, title, body, position: i + 1 }));
+    const ins = await sb.from("cp_items").insert(items);
+    if (ins.error) throw ins.error;
+    toast(`コピペに送りました（${items.length}件）`, false, COPIPE_URL);
+  } catch (e) {
+    console.warn(e); toast("コピペに送れませんでした。通信を確認してください", true);
+  } finally { btn.disabled = false; }
+}
+$("copipeBtn").onclick = sendToCopipe;
 
 // ===== 保存 =====
 $("saveBtn").onclick = save;
