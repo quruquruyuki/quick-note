@@ -303,7 +303,7 @@
 const SUPABASE_URL = "https://oqtyorwlrnrcyjxiassg.supabase.co";
 const SUPABASE_KEY = "sb_publishable_5KRsDfHG07lsUL7uUr6zpQ_2ehucxbJ"; // 公開用キー（ブラウザに置いてOK）
 const FN = "quick-note";
-const APP_VERSION = "2026.12.15-2";     // 更新のたびに変える
+const APP_VERSION = "2026.12.15-3";     // 更新のたびに変える
 const DEFAULT_DB_TITLE = "日報";          // 初回だけ、この名前のDBをデフォルトにする
 const AUTO_CHECK_ON_AUDIO = "音声";        // 録音したら、この名前のチェックボックスを自動でON
 // ── 録音しっぱなし防止 ──
@@ -1578,7 +1578,8 @@ async function prepareImport(file, opts = {}) {
         busy(null);
         const recStart = opts.file ? await recStartOf(opts.file, dec.totalSec) : null;
         const r = await pickMeetingRange(L, start, end, blob, recStart);
-        ({ start, end } = r || { start: 0, end: total });
+        if (!r) return null;   // 閉じる＝取り込みをやめる
+        ({ start, end } = r);
         busy("読み込み中（声の部分を切り出しています）");
       }
       if (start > 0 || end < total) {
@@ -1722,6 +1723,7 @@ async function importOne(file) {
 async function importOneInner(file) {
   toast("録音を読み込んでいます…");
   const audio = await prepareImport(file, { interactive: true, file });
+  if (!audio) { toast("取り込みをやめました"); return; }
   audio.url = URL.createObjectURL(audio.blob);
   // 録音を始めた日時（待合室を切ったときは面談の始まり）を日付プロパティに入れる
   const dp = state.schema?.properties.find((p) => p.type === "date");
@@ -2116,7 +2118,7 @@ function openSheet(html) { $("sheetBody").dataset.view = ""; $("sheetBody").inne
 function closeSheet() { $("sheet").classList.add("hidden"); }
 $("sheet").addEventListener("click", (e) => {
   if (e.target.id === "sheet" || e.target.closest(".close")) {
-    if ($("sheetBody").dataset.view === "pick" && pickDone) { pickDone(null); return; }   // 閉じたら「全部を文字起こし」
+    if ($("sheetBody").dataset.view === "pick" && pickDone) { pickDone(null); return; }   // 閉じたら取り込みをやめる
     closeSheet();
   }
 });
