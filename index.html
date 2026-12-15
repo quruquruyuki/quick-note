@@ -303,7 +303,7 @@
 const SUPABASE_URL = "https://oqtyorwlrnrcyjxiassg.supabase.co";
 const SUPABASE_KEY = "sb_publishable_5KRsDfHG07lsUL7uUr6zpQ_2ehucxbJ"; // 公開用キー（ブラウザに置いてOK）
 const FN = "quick-note";
-const APP_VERSION = "2026.12.15-3";     // 更新のたびに変える
+const APP_VERSION = "2026.12.15-4";     // 更新のたびに変える
 const DEFAULT_DB_TITLE = "日報";          // 初回だけ、この名前のDBをデフォルトにする
 const AUTO_CHECK_ON_AUDIO = "音声";        // 録音したら、この名前のチェックボックスを自動でON
 // ── 録音しっぱなし防止 ──
@@ -1414,7 +1414,7 @@ function detectMeetingEnd(L) {
 // 面談の始まりを選ぶ画面（グラフに自動で見つけた位置の印。タップで直せる）
 let pickDone = null;
 // 面談の始まりと終わりを選ぶ画面（グラフに自動で見つけた位置の印。タップした所に近い方の印が動く）
-function pickMeetingRange(L, sugStart, sugEnd, blob, recStart) {
+function pickMeetingRange(L, sugStart, sugEnd, blob, recStart, o = {}) {
   return new Promise((resolve) => {
     let st = sugStart, en = sugEnd;
     const total = L.length;
@@ -1425,12 +1425,12 @@ function pickMeetingRange(L, sugStart, sugEnd, blob, recStart) {
     const finish = (v) => { if (!pickDone) return; pickDone = null; player.pause(); URL.revokeObjectURL(url); closeSheet(); resolve(v); };
     pickDone = finish;
     const clock = (sec) => { if (!recStart) return ""; const d = new Date(recStart.getTime() + sec * 1000); return `${d.getHours()}:${String(d.getMinutes()).padStart(2, "0")}`; };
-    openSheet(`<h2>面談の部分<button class="close">閉じる</button></h2>
+    openSheet(`<h2>${o.title || "面談の部分"}<button class="close">閉じる</button></h2>
       <p class="muted">長い録音なので、待合室で待っていた部分と、録音の止め忘れの部分を探しました。<b>2本の印の間だけ文字起こしします。</b>グラフは声の大きさで、面談中は近くで話すので高くなります。違っていたら、グラフをタップしてください（近い方の印が動きます）。</p>
       <canvas id="pickCanvas" style="width:calc(100% - 12px);height:96px;margin:4px 6px;display:block;touch-action:none"></canvas>
       <p id="pickInfo" style="margin:6px 10px;font-size:15px"></p>
       <div class="b-actions"><button id="pickPlayS">▶ 始まりを聞く</button><button id="pickPlayE">▶ 終わりを聞く</button><button id="pickZero">全部を文字起こし</button></div>
-      <button class="primary" id="pickOk" style="width:calc(100% - 12px);margin:4px 6px 12px">この間を文字起こしする</button>`);
+      <button class="primary" id="pickOk" style="width:calc(100% - 12px);margin:4px 6px 12px">${o.okLabel || "この間を文字起こしする"}</button>`);
     $("sheetBody").dataset.view = "pick";
     document.querySelectorAll(".toast").forEach((t) => t.remove());   // ボタンに重ならないように
     const cv = $("pickCanvas");
@@ -1574,12 +1574,15 @@ async function prepareImport(file, opts = {}) {
       const L = loudness(dec.mono), total = L.length;
       let start = detectMeetingStart(L), end = detectMeetingEnd(L);
       if (end - start < 60) { start = 0; end = total; }   // 見つけた面談が短すぎるときは切らない
-      if (opts.interactive) {
+      if (opts.range) {
+        ({ start, end } = opts.range);   // まとめて入力で、先にグラフで決めた範囲
+      } else if (opts.interactive) {
         busy(null);
         const recStart = opts.file ? await recStartOf(opts.file, dec.totalSec) : null;
-        const r = await pickMeetingRange(L, start, end, blob, recStart);
-        if (!r) return null;   // 閉じる＝取り込みをやめる
-        ({ start, end } = r);
+        const r = await pickMeetingRange(L, start, end, blob, recStart, opts.pick || {});
+        if (r) ({ start, end } = r);
+        else if (!opts.pickOnly) return null;   // 1件ずつ：閉じる＝取り込みをやめる（まとめて入力では自動のまま）
+        if (opts.pickOnly) return { start, end };
         busy("読み込み中（声の部分を切り出しています）");
       }
       if (start > 0 || end < total) {
@@ -1591,6 +1594,7 @@ async function prepareImport(file, opts = {}) {
       }
     }
   }
+  if (opts.pickOnly) return null;   // グラフを出さない録音（8分未満など）は、取り込むときにふつうに準備する
   // 20分以内の録音は、議事録アプリと同じように元のファイルをそのまますぐ文字起こしに送る（いちばん速い）。
   // iPhoneの中で無音を探す作業は、止め忘れなどの長い録音のときだけ
   busy(`読み込み中（${fmtSize(blob.size)}）`);
@@ -1770,11 +1774,23 @@ async function importManyInner(files, names = []) {
   let total = 0, speech = 0;
   toast(`${files.length}件を1件ずつ保存していきます`);
   let saved = 0;
+  // 8分以上の録音は、先に1件ずつグラフで面談の部分を確かめる（自動で見つけた範囲が最初から入っている）。
+  // 全部決めてから文字起こしを始めるので、そのあとはアプリを離れても大丈夫
+  const ranges = [];
+  if (isWaitCut()) {
+    for (const [fi, f] of files.entries()) {
+      const nm = names[fi] ? `「${names[fi]}」` : "";
+      busyPrefix = `${fi + 1}/${files.length}件目${nm}：`;
+      ranges[fi] = await prepareImport(f, { interactive: true, pickOnly: true, file: f,
+        pick: { title: `${fi + 1}/${files.length}件目${nm}の面談`, okLabel: fi < files.length - 1 ? "この間で決定して次へ" : "この間で決定して取り込む" } });
+    }
+    busyPrefix = ""; busy(null);
+  }
   for (const [fi, f] of files.entries()) {
     const label = `${fi + 1}/${files.length}件目${names[fi] ? `「${names[fi]}」` : ""}：`;
     busyPrefix = label;   // ステータスバーに「2/5件目「〇〇」：文字起こし中…」のように出す
     busy("読み込み中…", fi / files.length);
-    const a = await prepareImport(f);
+    const a = await prepareImport(f, ranges[fi] ? { range: ranges[fi] } : {});
     total += a.sec; speech += a.txSec ?? a.sec;
     const props = {};
     if (dp) props[dp.name] = await fileDate(f, a.sec, a.cutSec);
