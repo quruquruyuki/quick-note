@@ -303,7 +303,7 @@
 const SUPABASE_URL = "https://oqtyorwlrnrcyjxiassg.supabase.co";
 const SUPABASE_KEY = "sb_publishable_5KRsDfHG07lsUL7uUr6zpQ_2ehucxbJ"; // 公開用キー（ブラウザに置いてOK）
 const FN = "quick-note";
-const APP_VERSION = "2026.12.15-1";     // 更新のたびに変える
+const APP_VERSION = "2026.12.15-2";     // 更新のたびに変える
 const DEFAULT_DB_TITLE = "日報";          // 初回だけ、この名前のDBをデフォルトにする
 const AUTO_CHECK_ON_AUDIO = "音声";        // 録音したら、この名前のチェックボックスを自動でON
 // ── 録音しっぱなし防止 ──
@@ -1390,63 +1390,101 @@ function detectMeetingStart(L) {
   }
   return 0;
 }
+// 面談の終わり（録音の止め忘れ）。後ろから見て、近い声が続いていた最後の所
+function detectMeetingEnd(L) {
+  const total = L.length;
+  if (total < 120) return total;
+  const sorted = Float32Array.from(L).sort();
+  const floor = sorted[Math.floor(total * 0.2)], top = sorted[Math.floor(total * 0.92)];
+  if (top - floor < 10) return total;
+  const thr = top - 9, W = 60, NEED = 18;
+  let cnt = 0;
+  for (let t = total - 1; t >= Math.max(0, total - W); t--) if (L[t] >= thr) cnt++;
+  for (let e = total; e - W >= 0; e--) {
+    if (e < total) { if (L[e] >= thr) cnt--; if (L[e - W] >= thr) cnt++; }
+    if (cnt >= NEED) {
+      let last = e - 1; while (last > e - W && L[last] < thr) last--;
+      const end = Math.min(total, last + 15);   // 少し後まで（あいさつを落とさないように）
+      return total - end >= 60 ? end : total;   // 余りが1分未満なら切らない
+    }
+  }
+  return total;
+}
+
 // 面談の始まりを選ぶ画面（グラフに自動で見つけた位置の印。タップで直せる）
 let pickDone = null;
-function pickMeetingStart(L, suggested, blob, recStart) {
+// 面談の始まりと終わりを選ぶ画面（グラフに自動で見つけた位置の印。タップした所に近い方の印が動く）
+function pickMeetingRange(L, sugStart, sugEnd, blob, recStart) {
   return new Promise((resolve) => {
-    let at = suggested;
+    let st = sugStart, en = sugEnd;
+    const total = L.length;
     const url = URL.createObjectURL(blob);
     const player = new Audio(url);
+    let stopAt = null;
+    player.addEventListener("timeupdate", () => { if (stopAt != null && player.currentTime >= stopAt) { player.pause(); stopAt = null; resetPlay(); } });
     const finish = (v) => { if (!pickDone) return; pickDone = null; player.pause(); URL.revokeObjectURL(url); closeSheet(); resolve(v); };
     pickDone = finish;
-    const total = L.length;
-    const clock = (sec) => recStart ? (() => { const d = new Date(recStart.getTime() + sec * 1000); return `${d.getHours()}:${String(d.getMinutes()).padStart(2, "0")}ごろ`; })() : "";
-    openSheet(`<h2>面談の始まり<button class="close">閉じる</button></h2>
-      <p class="muted">長い録音なので、待合室で待っていた部分を探しました。<b>印より前は文字起こししません。</b>グラフは声の大きさで、面談中は近くで話すので高くなります。違っていたら、面談が始まった所をタップしてください。</p>
+    const clock = (sec) => { if (!recStart) return ""; const d = new Date(recStart.getTime() + sec * 1000); return `${d.getHours()}:${String(d.getMinutes()).padStart(2, "0")}`; };
+    openSheet(`<h2>面談の部分<button class="close">閉じる</button></h2>
+      <p class="muted">長い録音なので、待合室で待っていた部分と、録音の止め忘れの部分を探しました。<b>2本の印の間だけ文字起こしします。</b>グラフは声の大きさで、面談中は近くで話すので高くなります。違っていたら、グラフをタップしてください（近い方の印が動きます）。</p>
       <canvas id="pickCanvas" style="width:calc(100% - 12px);height:96px;margin:4px 6px;display:block;touch-action:none"></canvas>
       <p id="pickInfo" style="margin:6px 10px;font-size:15px"></p>
-      <div class="b-actions"><button id="pickPlay">▶ 印の所を聞く</button><button id="pickZero">最初から全部</button></div>
-      <button class="primary" id="pickOk" style="width:calc(100% - 12px);margin:4px 6px 12px">ここから文字起こしする</button>`);
+      <div class="b-actions"><button id="pickPlayS">▶ 始まりを聞く</button><button id="pickPlayE">▶ 終わりを聞く</button><button id="pickZero">全部を文字起こし</button></div>
+      <button class="primary" id="pickOk" style="width:calc(100% - 12px);margin:4px 6px 12px">この間を文字起こしする</button>`);
     $("sheetBody").dataset.view = "pick";
     document.querySelectorAll(".toast").forEach((t) => t.remove());   // ボタンに重ならないように
     const cv = $("pickCanvas");
+    const sorted = Float32Array.from(L).sort(), lo = sorted[Math.floor(total * 0.05)], hi = sorted[total - 1];
     const draw = () => {
       const w = cv.clientWidth, h = cv.clientHeight, dpr = window.devicePixelRatio || 1;
       cv.width = w * dpr; cv.height = h * dpr;
       const g = cv.getContext("2d"); g.scale(dpr, dpr);
-      const sorted = Float32Array.from(L).sort(), lo = sorted[Math.floor(total * 0.05)], hi = sorted[total - 1];
+      g.fillStyle = "#f1f1ef"; g.fillRect(st / total * w, 0, (en - st) / total * w, h);
       const bins = Math.max(1, Math.floor(w / 2));
       for (let b = 0; b < bins; b++) {
         const a = Math.floor(b * total / bins), e = Math.max(a + 1, Math.floor((b + 1) * total / bins));
         let m = -200; for (let t = a; t < e; t++) m = Math.max(m, L[t]);
         const v = Math.max(0, Math.min(1, (m - lo) / Math.max(1, hi - lo)));
-        g.fillStyle = a >= at ? "#37352f" : "#d3d1cb";
+        g.fillStyle = a >= st && a < en ? "#37352f" : "#d3d1cb";
         g.fillRect(b * (w / bins), h - 4 - v * (h - 8), Math.max(1, w / bins - 0.5), v * (h - 8) + 1);
       }
-      const x = at / total * w;
-      g.fillStyle = "#e03e3e"; g.fillRect(x - 1, 0, 2, h);
-      const saved = yen(at, PRICE_FILE_PER_MIN);
-      $("pickInfo").innerHTML = at > 0
-        ? `始まり <b>${mmss(at)}</b>${recStart ? `（${clock(at)}）` : ""} から／録音 ${mmss(total)}<br><span class="muted" style="padding:0">待合室の${mmss(at)}を切って、約${fmtYen(saved)}の節約</span>`
-        : `最初から全部（${mmss(total)}）を文字起こしします`;
+      g.fillStyle = "#e03e3e";
+      for (const x of [st / total * w, en / total * w]) g.fillRect(x - 1, 0, 2, h);
+      const cut = st + (total - en);
+      $("pickInfo").innerHTML = `<b>${mmss(st)}</b>${recStart ? `（${clock(st)}）` : ""} 〜 <b>${mmss(en)}</b>${recStart ? `（${clock(en)}）` : ""}　面談 ${mmss(en - st)}`
+        + (cut > 0 ? `<br><span class="muted" style="padding:0">待合室・止め忘れの${mmss(cut)}を切って、約${fmtYen(yen(cut, PRICE_FILE_PER_MIN))}の節約</span>` : "");
     };
-    const setFrom = (ev) => {
+    const setFrom = (ev, which) => {
       const r = cv.getBoundingClientRect();
-      at = Math.max(0, Math.min(total - 1, Math.round((ev.clientX - r.left) / r.width * total)));
+      const t = Math.max(0, Math.min(total, Math.round((ev.clientX - r.left) / r.width * total)));
+      if (which === "s") st = Math.min(t, en - 10); else en = Math.max(t, st + 10);
       draw();
     };
-    cv.addEventListener("pointerdown", (ev) => { setFrom(ev); cv.setPointerCapture(ev.pointerId); });
-    cv.addEventListener("pointermove", (ev) => { if (ev.buttons) setFrom(ev); });
-    $("pickPlay").onclick = () => { if (!player.paused) { player.pause(); $("pickPlay").textContent = "▶ 印の所を聞く"; return; } player.currentTime = at; player.play().catch(() => {}); $("pickPlay").textContent = "■ 止める"; };
-    $("pickZero").onclick = () => finish(0);
-    $("pickOk").onclick = () => finish(at);
+    let dragging = null;
+    cv.addEventListener("pointerdown", (ev) => {
+      const r = cv.getBoundingClientRect(), t = (ev.clientX - r.left) / r.width * total;
+      dragging = Math.abs(t - st) <= Math.abs(t - en) ? "s" : "e";
+      setFrom(ev, dragging); cv.setPointerCapture(ev.pointerId);
+    });
+    cv.addEventListener("pointermove", (ev) => { if (dragging && ev.buttons) setFrom(ev, dragging); });
+    cv.addEventListener("pointerup", () => { dragging = null; });
+    const resetPlay = () => { $("pickPlayS").textContent = "▶ 始まりを聞く"; $("pickPlayE").textContent = "▶ 終わりを聞く"; };
+    const play = (btn, from, label) => {
+      if (!player.paused) { player.pause(); stopAt = null; resetPlay(); return; }
+      player.currentTime = Math.max(0, from); stopAt = from + 15;   // 15秒だけ聞く
+      player.play().catch(() => {}); btn.textContent = "■ 止める";
+    };
+    $("pickPlayS").onclick = () => play($("pickPlayS"), st);
+    $("pickPlayE").onclick = () => play($("pickPlayE"), en - 15);
+    $("pickZero").onclick = () => finish({ start: 0, end: total });
+    $("pickOk").onclick = () => finish({ start: st, end: en });
     requestAnimationFrame(draw);
   });
 }
 
 // 声のある部分だけを抜き出す（fromSec より前は使わない＝待合室の部分を切る）
-function speechFromMono(dec, fromSec = 0) {
-  const mono = fromSec > 0 ? dec.mono.subarray(Math.floor(fromSec * SR)) : dec.mono;
+function speechFromMono(dec, fromSec = 0, toSec = null) {
+  const mono = (fromSec > 0 || toSec) ? dec.mono.subarray(Math.floor(fromSec * SR), toSec ? Math.floor(toSec * SR) : dec.mono.length) : dec.mono;
   const n = mono.length;
   const totalSec = dec.totalSec;
   // 30ミリ秒ごとの音量
@@ -1533,17 +1571,19 @@ async function prepareImport(file, opts = {}) {
     let dec = null;
     try { dec = await decodeMono(blob); } catch (e) { console.warn("decodeMono", e); }
     if (dec) {
-      const L = loudness(dec.mono);
-      let start = detectMeetingStart(L);
+      const L = loudness(dec.mono), total = L.length;
+      let start = detectMeetingStart(L), end = detectMeetingEnd(L);
+      if (end - start < 60) { start = 0; end = total; }   // 見つけた面談が短すぎるときは切らない
       if (opts.interactive) {
         busy(null);
         const recStart = opts.file ? await recStartOf(opts.file, dec.totalSec) : null;
-        start = await pickMeetingStart(L, start, blob, recStart);
+        const r = await pickMeetingRange(L, start, end, blob, recStart);
+        ({ start, end } = r || { start: 0, end: total });
         busy("読み込み中（声の部分を切り出しています）");
       }
-      if (start > 0) {
-        const info = speechFromMono(dec, start);
-        const audio = { blob, ext, sec: dec.totalSec, cutSec: start, keep: isKeepAudio() };
+      if (start > 0 || end < total) {
+        const info = speechFromMono(dec, start, end < total ? end : null);
+        const audio = { blob, ext, sec: dec.totalSec, cutSec: start, cutEndSec: Math.max(0, total - end), keep: isKeepAudio() };
         if (info.speechSec > 0.5) { audio.txBlobs = info.chunks; audio.txSec = info.speechSec; if (audio.keep) audio.parts = attachParts(info.speech); }
         else { audio.txBlobs = []; audio.txSec = 0; }
         return audio;
@@ -1616,8 +1656,8 @@ async function transcribeAudio(a) {
   addUsage("file", a.txSec ?? a.sec ?? 0);
   return texts.filter(Boolean).join("\n");
 }
-const trimNote = (a) => a.cutSec
-  ? `待合室の${mmss(a.cutSec)}を切り、声のある${mmss(a.txSec || 0)}だけ文字起こし（約${fmtYen(yen(a.txSec || 0, PRICE_FILE_PER_MIN))}）`
+const trimNote = (a) => (a.cutSec || a.cutEndSec)
+  ? `${a.cutSec ? `待合室の${mmss(a.cutSec)}` : ""}${a.cutSec && a.cutEndSec ? "と" : ""}${a.cutEndSec ? `止め忘れの${mmss(a.cutEndSec)}` : ""}を切り、声のある${mmss(a.txSec || 0)}だけ文字起こし（約${fmtYen(yen(a.txSec || 0, PRICE_FILE_PER_MIN))}）`
   : a.txSec != null && a.sec - a.txSec > 5
   ? `録音${mmss(a.sec)}のうち声のある${mmss(a.txSec)}だけ文字起こし（約${fmtYen(yen(a.txSec, PRICE_FILE_PER_MIN))}）`
   : `${mmss(a.sec)}・約${fmtYen(yen(a.txSec ?? a.sec, PRICE_FILE_PER_MIN))}`;
@@ -2076,7 +2116,7 @@ function openSheet(html) { $("sheetBody").dataset.view = ""; $("sheetBody").inne
 function closeSheet() { $("sheet").classList.add("hidden"); }
 $("sheet").addEventListener("click", (e) => {
   if (e.target.id === "sheet" || e.target.closest(".close")) {
-    if ($("sheetBody").dataset.view === "pick" && pickDone) { pickDone(0); return; }   // 閉じたら「最初から全部」
+    if ($("sheetBody").dataset.view === "pick" && pickDone) { pickDone(null); return; }   // 閉じたら「全部を文字起こし」
     closeSheet();
   }
 });
@@ -2292,7 +2332,7 @@ function renderSettings() {
       <span class="t">録音だけ・止めたら文字起こし<br><span class="s">約${fmtYen(PRICE_FILE_PER_MIN * YEN_PER_USD)}/分・安い（話している間は文字が出ない）</span></span></button>
     <div class="item"><span class="t" style="white-space:normal">録音もNotionに保存する<br><span class="s">ファイルのプロパティに入れます。4.7MBを超えたら声の部分だけを4.7MBずつに分けます</span></span>
       <input type="checkbox" class="toggle" id="keepAudioToggle" ${isKeepAudio() ? "checked" : ""}></div>
-    <div class="item"><span class="t" style="white-space:normal">待合室の部分を切る<br><span class="s">8分以上の録音で、面談が始まる前（待合室で待っていた部分）を声の大きさから探して切ります。1件ずつ取り込むときは、グラフで確かめてから文字起こしします</span></span>
+    <div class="item"><span class="t" style="white-space:normal">待合室・止め忘れの部分を切る<br><span class="s">8分以上の録音で、面談の前（待合室で待っていた部分）と後（録音の止め忘れ）を声の大きさから探して切ります。1件ずつ取り込むときは、グラフで確かめてから文字起こしします</span></span>
       <input type="checkbox" class="toggle" id="waitCutToggle" ${isWaitCut() ? "checked" : ""}></div>
     <div class="item"><span class="t" style="white-space:normal">無音を切って節約する<br><span class="s">20分以内の録音も、無音の部分を切ってから文字起こしします。料金は少し安くなりますが、取り込みが遅くなります（20分を超える録音はいつも切ります）</span></span>
       <input type="checkbox" class="toggle" id="trimSilenceToggle" ${isTrimSilence() ? "checked" : ""}></div>
