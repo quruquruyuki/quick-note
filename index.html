@@ -303,7 +303,7 @@
 const SUPABASE_URL = "https://oqtyorwlrnrcyjxiassg.supabase.co";
 const SUPABASE_KEY = "sb_publishable_5KRsDfHG07lsUL7uUr6zpQ_2ehucxbJ"; // 公開用キー（ブラウザに置いてOK）
 const FN = "quick-note";
-const APP_VERSION = "2026.12.15-4";     // 更新のたびに変える
+const APP_VERSION = "2026.12.16-1";     // 更新のたびに変える
 const DEFAULT_DB_TITLE = "日報";          // 初回だけ、この名前のDBをデフォルトにする
 const AUTO_CHECK_ON_AUDIO = "音声";        // 録音したら、この名前のチェックボックスを自動でON
 // ── 録音しっぱなし防止 ──
@@ -1923,6 +1923,15 @@ async function sendNote(note) {
   const failed = [];
   // 途中まで終わった分（文字起こし・まとめ）は端末のノートに書き戻す。送り直すときに同じ料金を二重に払わないように
   const persist = async () => { note.text = text; if (note.fromOutbox) { try { await outbox.put(note); } catch {} } };
+  // 端末に残っていた録音の中身が読めるか先に確かめる（読めないまま送ると、空のデータになってエラーになる）
+  for (const a of note.audios || []) {
+    for (const b of [a.blob, ...(a.txBlobs || [])]) {
+      if (!(b instanceof Blob)) continue;
+      let ok = true;
+      try { ok = b.size === 0 || (await b.slice(0, 16).arrayBuffer()).byteLength > 0; } catch { ok = false; }
+      if (!ok) { throw new Error("この録音の中身が端末から消えていました。元の録音ファイルからもう一度取り込んでください"); }
+    }
+  }
   for (const a of note.audios || []) {
     // 圏外で取り込んだなどで、まだ文字起こし・まとめをしていない録音
     if (a.needsText) {
@@ -2028,8 +2037,23 @@ const outbox = (() => {
       t.onerror = () => reject(t.error);
     });
   };
+  // iPhoneでは、選んだファイルをそのまま端末に保存すると「元のファイルへの参照」だけが残り、
+  // あとで中身が読めなくなる（送ると空になる）。保存する前に中身をコピーして、録音そのものを持っておく
+  const solid = new WeakSet();
+  const copyBlob = async (b) => {
+    if (solid.has(b)) return b;
+    const c = new Blob([await b.arrayBuffer()], { type: b.type });
+    solid.add(c); return c;
+  };
+  const solidify = async (v, depth = 0) => {
+    if (v instanceof Blob) return copyBlob(v);
+    if (depth > 4 || !v || typeof v !== "object") return v;
+    if (Array.isArray(v)) { for (let i = 0; i < v.length; i++) v[i] = await solidify(v[i], depth + 1); return v; }
+    for (const k of Object.keys(v)) if (v[k] && typeof v[k] === "object") v[k] = await solidify(v[k], depth + 1);
+    return v;
+  };
   return {
-    put: (n) => tx("readwrite", (s) => s.put(n)),
+    put: async (n) => { await solidify(n); return tx("readwrite", (s) => s.put(n)); },
     del: (id) => tx("readwrite", (s) => s.delete(id)),
     all: async () => ((await tx("readonly", (s) => s.getAll())) || []).sort((a, b) => a.createdAt - b.createdAt),
   };
