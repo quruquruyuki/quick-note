@@ -944,7 +944,10 @@ async function summarizeToText(transcript) {
   const fixed = applyDict(transcript);
   const r = await api({ action: "summarize", transcript: fixed, names: knownNames().slice(0, 80), terms: hintWords().slice(0, 120).join("、") });
   addSummaryUsage(r.usd);
-  const x = r.result || {};
+  // AIが改行を「\n」という文字のまま返すことがあるので、本物の改行に直す
+  const unesc = (v) => typeof v === "string" ? v.replace(/\\r\\n|\\n/g, "\n").replace(/\\t/g, " ")
+    : Array.isArray(v) ? v.map(unesc) : (v && typeof v === "object") ? Object.fromEntries(Object.entries(v).map(([k, w]) => [k, unesc(w)])) : v;
+  const x = unesc(r.result || {});
   const arr = (v) => (Array.isArray(v) ? v : []).map((t) => String(t ?? "").replace(/\s*／\s*/g, "。").trim()).filter(Boolean);
   const sec = (h, lines) => lines.length ? [`## ${h}`, ...lines.map((t) => "- " + t)].join("\n") : "";
   const title = applyDict(String(x.facility || "").trim()) || splitTitle(fixed).title;
