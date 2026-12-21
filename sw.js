@@ -1,7 +1,7 @@
 // Notion Quick の Service Worker
 // 圏外（地下など）でもアプリ自体を開けるように、画面とライブラリを端末にとっておく。
 // Notion や OpenAI への通信はここでは扱わない（そのまま通す）。
-const CACHE = "notion-quick-v5";
+const CACHE = "notion-quick-v6";
 const CORE = [
   "./",
   "./index.html",

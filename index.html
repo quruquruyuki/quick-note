@@ -243,6 +243,9 @@
       <svg class="chev" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 9l6 6 6-6"/></svg>
     </button>
     <div class="spacer"></div>
+    <button class="icon-btn hidden" id="mrBtn" aria-label="MR scheduleを開く" title="MR scheduleを開く">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="5" width="17" height="15" rx="2.5"/><path d="M3.5 10h17M8 3v4M16 3v4M8.5 14.5l2 2 4-4"/></svg>
+    </button>
     <button class="icon-btn" id="batchBtn" aria-label="録音をまとめて入力">
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3.5" width="13" height="13" rx="2.5"/><path d="M8 20.5h10.5a2.5 2.5 0 0 0 2.5-2.5V7.5"/><path d="M7 8v4M9.5 6.5v7M12 8.5v3"/></svg>
     </button>
@@ -306,7 +309,7 @@
 const SUPABASE_URL = "https://oqtyorwlrnrcyjxiassg.supabase.co";
 const SUPABASE_KEY = "sb_publishable_5KRsDfHG07lsUL7uUr6zpQ_2ehucxbJ"; // 公開用キー（ブラウザに置いてOK）
 const FN = "quick-note";
-const APP_VERSION = "2026.12.21-1";     // 更新のたびに変える
+const APP_VERSION = "2026.12.21-2";     // 更新のたびに変える
 const DEFAULT_DB_TITLE = "日報";          // 初回だけ、この名前のDBをデフォルトにする
 const AUTO_CHECK_ON_AUDIO = "音声";        // 録音したら、この名前のチェックボックスを自動でON
 // ── 録音しっぱなし防止 ──
@@ -621,6 +624,7 @@ async function refreshDatabases() {
   const { databases } = await api({ action: "databases" });
   state.databases = databases;
   store.set("qn.dbs", databases);
+  if (state.schema) updateMrBtn();
   if (!state.defaultId || !databases.some((d) => d.id === state.defaultId)) {
     const pick = databases.find((d) => d.title === DEFAULT_DB_TITLE) || databases[0];
     state.defaultId = pick ? pick.id : "";
@@ -674,7 +678,25 @@ function applySchema(schema, keepValues = false) {
 
   renderProps();
   updateSaveBtn();
+  updateMrBtn();
 }
+
+// 日報のDBのときだけ、MR schedule（訪問予定アプリ）に戻るボタンを出す
+const MR_URL = "https://quruquruyuki.github.io/MR-schedule/";
+function isNippoDb() {
+  const t = state.databases.find((d) => d.id === state.dbId)?.title || state.schema?.title || "";
+  return /日報/.test(t);
+}
+function updateMrBtn() { $("mrBtn").classList.toggle("hidden", !isNippoDb()); }
+function mrDate() {
+  const dp = (state.schema?.properties || []).find((p) => p.type === "date");
+  const v = String((dp && state.values[dp.name]) || "").slice(0, 10);
+  return state.visit?.date || (/^\d{4}-\d{2}-\d{2}$/.test(v) ? v : "");
+}
+function openMr(date) {
+  window.open(MR_URL + (date ? `?date=${date}` : ""), "_blank");
+}
+$("mrBtn").onclick = () => openMr(mrDate());
 
 // ===== 描画 =====
 function renderProps() {
@@ -2028,7 +2050,7 @@ async function markVisitDone(note, text) {
     if (!facility) return;
     const date = note.visit?.date || Object.values(note.props || {}).map(String).find((v) => /^\d{4}-\d{2}-\d{2}/.test(v))?.slice(0, 10) || todayStr().slice(0, 10);
     const { data } = await sb.functions.invoke("menkai", { body: { action: "visit_done", facility, date, account_id: note.visit?.account_id || "" } });
-    if (data?.ok && data.changed) toast(`MR scheduleの「${data.facility}」を済にしました`);
+    if (data?.ok && data.changed) toast(`MR scheduleの「${data.facility}」を済にしました`, false, null, { label: "予定を見る", fn: () => openMr(date) });
   } catch {}
 }
 
