@@ -306,7 +306,7 @@
 const SUPABASE_URL = "https://oqtyorwlrnrcyjxiassg.supabase.co";
 const SUPABASE_KEY = "sb_publishable_5KRsDfHG07lsUL7uUr6zpQ_2ehucxbJ"; // 公開用キー（ブラウザに置いてOK）
 const FN = "quick-note";
-const APP_VERSION = "2026.12.16-2";     // 更新のたびに変える
+const APP_VERSION = "2026.12.21-1";     // 更新のたびに変える
 const DEFAULT_DB_TITLE = "日報";          // 初回だけ、この名前のDBをデフォルトにする
 const AUTO_CHECK_ON_AUDIO = "音声";        // 録音したら、この名前のチェックボックスを自動でON
 // ── 録音しっぱなし防止 ──
@@ -660,6 +660,15 @@ function applySchema(schema, keepValues = false) {
     if (state.audios.length) autoCheckAudio();
     const d = store.get("qn.draft." + state.dbId);
     setText(typeof d === "string" ? d : d ? [d.title, d.body].filter(Boolean).join("\n") : "");
+    if (visitLink && !visitLink.used) {
+      visitLink.used = true;
+      if (!getText().trim()) {
+        setText(visitLink.facility);
+        const dp = schema.properties.find((p) => p.type === "date");
+        if (dp && /^\d{4}-\d{2}-\d{2}$/.test(visitLink.date)) state.values[dp.name] = visitLink.date;
+        state.visit = { account_id: visitLink.acc, date: visitLink.date };
+      } else toast("書きかけのノートがあるので、施設名は入れませんでした", true);
+    }
     autoGrow();
   }
 
@@ -1889,6 +1898,7 @@ async function save() {
     dbTitle: meta?.title || state.schema?.title || "",
     text: getText(),
     props: JSON.parse(JSON.stringify(state.values)),
+    visit: state.visit || null,
     images: state.images.map((im) => im.file),
     audios: state.audios.filter((a) => a.keep || a.needsText || a.needsSummary)
       .map((a) => ({ blob: a.blob, ext: a.ext, sec: a.sec, keep: a.keep, needsText: !!a.needsText,
@@ -1899,6 +1909,7 @@ async function save() {
   try {
     if (!navigator.onLine) throw new Error("offline");
     const res = await sendNote(note);
+    state.visit = null;
     addSent(note, res.url);
     if (res.failed.length) toast(`保存しました。${res.failed.join("・")}は添付できませんでした`, true, res.url);
     else toast("保存しました", false, res.url);
@@ -2003,7 +2014,22 @@ async function sendNote(note) {
   saveStep("Notionに保存中…");
   const res = await saveNoteApi({ action: "save", databaseId: note.dbId, text: applyDict(text), props: note.props, attachments });
   note.text = text;
+  await markVisitDone(note, applyDict(text));
   return { url: res.url, failed };
+}
+
+// 日報を保存したら、MR schedule（訪問予定アプリ）の現実用のその訪問を「済」にする（予定になければ足す）。
+// うまくいかなくても日報の保存には影響させない
+async function markVisitDone(note, text) {
+  try {
+    const title = state.databases.find((d) => d.id === note.dbId)?.title || note.dbTitle || "";
+    if (!/日報/.test(title)) return;
+    const facility = String(text || "").split("\n")[0].trim();
+    if (!facility) return;
+    const date = note.visit?.date || Object.values(note.props || {}).map(String).find((v) => /^\d{4}-\d{2}-\d{2}/.test(v))?.slice(0, 10) || todayStr().slice(0, 10);
+    const { data } = await sb.functions.invoke("menkai", { body: { action: "visit_done", facility, date, account_id: note.visit?.account_id || "" } });
+    if (data?.ok && data.changed) toast(`MR scheduleの「${data.facility}」を済にしました`);
+  } catch {}
 }
 
 // 後から文字起こしした文章を、ノートの文章に足す（1行目が空なら施設名と本文に分ける）
@@ -2608,6 +2634,18 @@ document.addEventListener("visibilitychange", () => {
 
 // URLが /quick-note（最後の / なし）だと、圏外用の見張り役（Service Worker）の範囲外になるので付け直す
 if (/\/quick-note$/.test(location.pathname)) location.replace(location.pathname + "/" + location.search);
+
+// MR schedule（訪問予定アプリ）の「日報を書く」から開いたとき：?facility=施設名&date=YYYY-MM-DD&acc=得意先ID
+// 施設名を1行目に入れておき、保存したらMR scheduleのその訪問を「済」にする
+const visitLink = (() => {
+  try {
+    const q = new URLSearchParams(location.search);
+    const f = (q.get("facility") || "").trim();
+    if (!f) return null;
+    history.replaceState(null, "", location.pathname);
+    return { facility: f, date: (q.get("date") || "").slice(0, 10), acc: q.get("acc") || "" };
+  } catch { return null; }
+})();
 
 // 圏外でもアプリを開けるように、画面とライブラリを端末にとっておく
 if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost")) {
