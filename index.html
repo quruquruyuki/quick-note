@@ -309,7 +309,7 @@
 const SUPABASE_URL = "https://oqtyorwlrnrcyjxiassg.supabase.co";
 const SUPABASE_KEY = "sb_publishable_5KRsDfHG07lsUL7uUr6zpQ_2ehucxbJ"; // 公開用キー（ブラウザに置いてOK）
 const FN = "quick-note";
-const APP_VERSION = "2026.12.22-3";     // 更新のたびに変える
+const APP_VERSION = "2026.12.23-1";     // 更新のたびに変える
 const DEFAULT_DB_TITLE = "日報";          // 初回だけ、この名前のDBをデフォルトにする
 const AUTO_CHECK_ON_AUDIO = "音声";        // 録音したら、この名前のチェックボックスを自動でON
 // ── 録音しっぱなし防止 ──
@@ -2076,9 +2076,38 @@ async function markVisitDone(note, text) {
     const dt = Object.values(note.props || {}).map(String).find((v) => /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(v));
     const tm = dt && dt.slice(0, 10) === date ? dt.match(/T(\d{2}):(\d{2})/) : null;
     const min = tm ? +tm[1] * 60 + +tm[2] : null;
-    const { data } = await sb.functions.invoke("menkai", { body: { action: "visit_done", facility, date, min, account_id: note.visit?.account_id || "" } });
+    const body = { action: "visit_done", facility, date, min, account_id: note.visit?.account_id || "" };
+    const { data } = await sb.functions.invoke("menkai", { body });
     if (data?.ok && data.changed) toast(`MR scheduleの「${data.facility}」を済にしました`, false, null, { label: "予定を見る", fn: () => openMr(date) });
+    // 施設が1つに決まらなかったときは、候補から選んでもらう（選んだ名前は覚えて、次からはすぐ決まる）
+    else if (data?.need_choice && data.candidates?.length) askVisitPick(body, data.candidates);
   } catch {}
+}
+// 候補から選ぶ画面（日報を続けて保存したときは、1件ずつ順番に出す）
+const pickQueue = [];
+function askVisitPick(body, cands) {
+  pickQueue.push({ body, cands });
+  if (pickQueue.length === 1) showVisitPick();
+}
+function showVisitPick() {
+  const cur = pickQueue[0]; if (!cur) return;
+  const { body, cands } = cur;
+  const next = () => { pickQueue.shift(); closeSheet(); setTimeout(showVisitPick, 300); };
+  openSheet(`<h2>どの施設の訪問ですか？<span class="close">閉じる</span></h2>
+    <div style="padding:2px 10px 8px;color:var(--sub);font-size:var(--fs-sub)">日報の「${esc(body.facility)}」（${esc(body.date.slice(5).replace("-", "/"))}）を、MR scheduleで済にする施設を選んでください</div>
+    ${cands.map((c, i) => `<button class="item" data-mrpick="${i}">${esc(c.facility)}${c.doctor ? `<span style="color:var(--sub)">　${esc(c.doctor)}</span>` : ""}</button>`).join("")}
+    <button class="item" data-mrpick="-1" style="color:var(--sub)">どれでもない（済にしない）</button>`);
+  $("sheetBody").dataset.view = "mrpick";
+  for (const el of $("sheetBody").querySelectorAll("[data-mrpick]")) el.onclick = async () => {
+    const i = +el.dataset.mrpick;
+    if (i < 0) { next(); return; }
+    const c = cands[i];
+    next();
+    try {
+      const { data } = await sb.functions.invoke("menkai", { body: { ...body, account_id: c.account_id, remember: true } });
+      if (data?.ok) toast(`MR scheduleの「${data.facility}」を済にしました（次からは自動で選びます）`, false, null, { label: "予定を見る", fn: () => openMr(body.date) });
+    } catch {}
+  };
 }
 
 // 後から文字起こしした文章を、ノートの文章に足す（1行目が空なら施設名と本文に分ける）
@@ -2240,6 +2269,7 @@ function closeSheet() { $("sheet").classList.add("hidden"); }
 $("sheet").addEventListener("click", (e) => {
   if (e.target.id === "sheet" || e.target.closest(".close")) {
     if ($("sheetBody").dataset.view === "pick" && pickDone) { pickDone(null); return; }   // 閉じたら取り込みをやめる
+    if ($("sheetBody").dataset.view === "mrpick") { pickQueue.shift(); closeSheet(); setTimeout(showVisitPick, 300); return; } // 選ばずに閉じたら済にしない
     closeSheet();
   }
 });
