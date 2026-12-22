@@ -309,7 +309,7 @@
 const SUPABASE_URL = "https://oqtyorwlrnrcyjxiassg.supabase.co";
 const SUPABASE_KEY = "sb_publishable_5KRsDfHG07lsUL7uUr6zpQ_2ehucxbJ"; // 公開用キー（ブラウザに置いてOK）
 const FN = "quick-note";
-const APP_VERSION = "2026.12.21-1";     // 更新のたびに変える
+const APP_VERSION = "2026.12.22-3";     // 更新のたびに変える
 const DEFAULT_DB_TITLE = "日報";          // 初回だけ、この名前のDBをデフォルトにする
 const AUTO_CHECK_ON_AUDIO = "音声";        // 録音したら、この名前のチェックボックスを自動でON
 // ── 録音しっぱなし防止 ──
@@ -2072,7 +2072,11 @@ async function markVisitDone(note, text) {
     const facility = String(text || "").split("\n")[0].trim();
     if (!facility) return;
     const date = note.visit?.date || Object.values(note.props || {}).map(String).find((v) => /^\d{4}-\d{2}-\d{2}/.test(v))?.slice(0, 10) || todayStr().slice(0, 10);
-    const { data } = await sb.functions.invoke("menkai", { body: { action: "visit_done", facility, date, account_id: note.visit?.account_id || "" } });
+    // 日付のプロパティに時刻があれば、その時刻を訪問した時間として渡す
+    const dt = Object.values(note.props || {}).map(String).find((v) => /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(v));
+    const tm = dt && dt.slice(0, 10) === date ? dt.match(/T(\d{2}):(\d{2})/) : null;
+    const min = tm ? +tm[1] * 60 + +tm[2] : null;
+    const { data } = await sb.functions.invoke("menkai", { body: { action: "visit_done", facility, date, min, account_id: note.visit?.account_id || "" } });
     if (data?.ok && data.changed) toast(`MR scheduleの「${data.facility}」を済にしました`, false, null, { label: "予定を見る", fn: () => openMr(date) });
   } catch {}
 }
