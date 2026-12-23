@@ -309,7 +309,7 @@
 const SUPABASE_URL = "https://oqtyorwlrnrcyjxiassg.supabase.co";
 const SUPABASE_KEY = "sb_publishable_5KRsDfHG07lsUL7uUr6zpQ_2ehucxbJ"; // 公開用キー（ブラウザに置いてOK）
 const FN = "quick-note";
-const APP_VERSION = "2026.12.23-1";     // 更新のたびに変える
+const APP_VERSION = "2026.12.23-2";     // 更新のたびに変える
 const DEFAULT_DB_TITLE = "日報";          // 初回だけ、この名前のDBをデフォルトにする
 const AUTO_CHECK_ON_AUDIO = "音声";        // 録音したら、この名前のチェックボックスを自動でON
 // ── 録音しっぱなし防止 ──
@@ -2081,6 +2081,7 @@ async function markVisitDone(note, text) {
     if (data?.ok && data.changed) toast(`MR scheduleの「${data.facility}」を済にしました`, false, null, { label: "予定を見る", fn: () => openMr(date) });
     // 施設が1つに決まらなかったときは、候補から選んでもらう（選んだ名前は覚えて、次からはすぐ決まる）
     else if (data?.need_choice && data.candidates?.length) askVisitPick(body, data.candidates);
+    else if (data && data.ok === false) toast(`MR scheduleに「${facility}」に当たる施設が見つからず、済にしていません`, true);
   } catch {}
 }
 // 候補から選ぶ画面（日報を続けて保存したときは、1件ずつ順番に出す）
