@@ -309,7 +309,7 @@
 const SUPABASE_URL = "https://oqtyorwlrnrcyjxiassg.supabase.co";
 const SUPABASE_KEY = "sb_publishable_5KRsDfHG07lsUL7uUr6zpQ_2ehucxbJ"; // 公開用キー（ブラウザに置いてOK）
 const FN = "quick-note";
-const APP_VERSION = "2026.12.23-2";     // 更新のたびに変える
+const APP_VERSION = "2026.12.23-3";     // 更新のたびに変える
 const DEFAULT_DB_TITLE = "日報";          // 初回だけ、この名前のDBをデフォルトにする
 const AUTO_CHECK_ON_AUDIO = "音声";        // 録音したら、この名前のチェックボックスを自動でON
 // ── 録音しっぱなし防止 ──
@@ -416,7 +416,7 @@ function toast(msg, bad = false, link, action) {
   if (action) t.querySelector(".toast-act").onclick = () => { t.remove(); action.fn(); };
   document.body.appendChild(t);
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => t.remove(), Math.max(bad ? 5000 : 3000, String(msg).length * 110));
+  toastTimer = setTimeout(() => t.remove(), Math.max(bad || action ? 6000 : 3000, String(msg).length * 110));
 }
 
 // ===== アプリを離れたり画面が消えたりしても、戻ってきたら続きから進める =====
@@ -1956,7 +1956,8 @@ async function save() {
     const res = await sendNote(note);
     state.visit = null;
     addSent(note, res.url);
-    if (res.failed.length) toast(`保存しました。${res.failed.join("・")}は添付できませんでした`, true, res.url);
+    if (res.failed.length) toast(`${res.mr?.label || ""}保存しました。${res.failed.join("・")}は添付できませんでした`, true, res.url);
+    else if (res.mr) toast(`${res.mr.label}保存しました${res.mr.note || ""}`, !!res.mr.bad, res.url, res.mr.action);
     else toast("保存しました", false, res.url);
     refreshNames(state.dbId);
   } catch (err) {
@@ -2059,8 +2060,8 @@ async function sendNote(note) {
   saveStep("Notionに保存中…");
   const res = await saveNoteApi({ action: "save", databaseId: note.dbId, text: applyDict(text), props: note.props, attachments });
   note.text = text;
-  await markVisitDone(note, applyDict(text));
-  return { url: res.url, failed };
+  const mr = await markVisitDone(note, applyDict(text));
+  return { url: res.url, failed, mr };
 }
 
 // 日報を保存したら、MR schedule（訪問予定アプリ）の現実用のその訪問を「済」にする（予定になければ足す）。
@@ -2078,10 +2079,17 @@ async function markVisitDone(note, text) {
     const min = tm ? +tm[1] * 60 + +tm[2] : null;
     const body = { action: "visit_done", facility, date, min, account_id: note.visit?.account_id || "" };
     const { data } = await sb.functions.invoke("menkai", { body });
-    if (data?.ok && data.changed) toast(`MR scheduleの「${data.facility}」を済にしました`, false, null, { label: "予定を見る", fn: () => openMr(date) });
-    // 施設が1つに決まらなかったときは、候補から選んでもらう（選んだ名前は覚えて、次からはすぐ決まる）
-    else if (data?.need_choice && data.candidates?.length) askVisitPick(body, data.candidates);
-    else if (data && data.ok === false) toast(`MR scheduleに「${facility}」に当たる施設が見つからず、済にしていません`, true);
+    // 保存したときの表示に「〇〇として」を入れて、どの施設で済にしたか確かめられるようにする
+    if (data?.ok) {
+      const others = data.candidates || [];
+      return {
+        label: `「${data.facility}」として`,
+        // AIが選んだときは、ほかの候補から選び直せる（さっきの済は取り消す）
+        action: { label: "違う", fn: () => askVisitPick({ ...body, undo: data.account_id }, others) },
+      };
+    }
+    if (data?.need_choice && data.candidates?.length) { askVisitPick(body, data.candidates); return { label: "", note: "。MR scheduleの施設を選んでください" }; }
+    if (data && data.ok === false) return { label: "", note: `（MR scheduleに「${facility}」が見つからず、済にしていません）`, bad: true };
   } catch {}
 }
 // 候補から選ぶ画面（日報を続けて保存したときは、1件ずつ順番に出す）
@@ -2097,11 +2105,17 @@ function showVisitPick() {
   openSheet(`<h2>どの施設の訪問ですか？<span class="close">閉じる</span></h2>
     <div style="padding:2px 10px 8px;color:var(--sub);font-size:var(--fs-sub)">日報の「${esc(body.facility)}」（${esc(body.date.slice(5).replace("-", "/"))}）を、MR scheduleで済にする施設を選んでください</div>
     ${cands.map((c, i) => `<button class="item" data-mrpick="${i}">${esc(c.facility)}${c.doctor ? `<span style="color:var(--sub)">　${esc(c.doctor)}</span>` : ""}</button>`).join("")}
+    ${cands.length ? "" : `<div style="padding:4px 10px;color:var(--sub);font-size:var(--fs-sub)">ほかの候補はありません</div>`}
     <button class="item" data-mrpick="-1" style="color:var(--sub)">どれでもない（済にしない）</button>`);
   $("sheetBody").dataset.view = "mrpick";
   for (const el of $("sheetBody").querySelectorAll("[data-mrpick]")) el.onclick = async () => {
     const i = +el.dataset.mrpick;
-    if (i < 0) { next(); return; }
+    if (i < 0) {
+      next();
+      // 「違う」から開いたときは、さっき済にした分を取り消す
+      if (body.undo) try { const { data } = await sb.functions.invoke("menkai", { body: { ...body, account_id: body.undo, undo: body.undo, cancel: true } }); if (data) toast("MR scheduleの済を取り消しました"); } catch {}
+      return;
+    }
     const c = cands[i];
     next();
     try {
