@@ -6,12 +6,12 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
-<meta name="apple-mobile-web-app-title" content="Notion Quick">
+<meta name="apple-mobile-web-app-title" content="Jotion">
 <meta name="theme-color" content="#FFFFFF">
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="icon" type="image/png" href="icon-192.png">
 <link rel="manifest" href="manifest.json">
-<title>Notion Quick</title>
+<title>Jotion</title>
 <style>
   :root {
     --bg: #FFFFFF;
@@ -225,7 +225,7 @@
 
 <section id="login" class="hidden">
   <form class="login-box" id="loginForm">
-    <h1>Notion Quick</h1>
+    <h1>Jotion</h1>
     <p>日記アプリと同じアカウントでログイン</p>
     <input id="email" type="email" placeholder="メールアドレス" autocomplete="username" required>
     <input id="password" type="password" placeholder="パスワード" autocomplete="current-password" required>
@@ -243,7 +243,7 @@
       <svg class="chev" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 9l6 6 6-6"/></svg>
     </button>
     <div class="spacer"></div>
-    <button class="icon-btn hidden" id="mrBtn" aria-label="MR scheduleを開く" title="MR scheduleを開く">
+    <button class="icon-btn hidden" id="mrBtn" aria-label="MRouteを開く" title="MRouteを開く">
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="5" width="17" height="15" rx="2.5"/><path d="M3.5 10h17M8 3v4M16 3v4M8.5 14.5l2 2 4-4"/></svg>
     </button>
     <button class="icon-btn" id="batchBtn" aria-label="録音をまとめて入力">
@@ -281,7 +281,7 @@
       <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg>
       <span class="dot"></span>
     </button>
-    <button class="tool hidden" id="copipeBtn" aria-label="コピペへ送る">
+    <button class="tool hidden" id="copipeBtn" aria-label="Clipchainへ送る">
       <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><rect x="3.5" y="3.5" width="17" height="17" rx="4"/><path d="M9 7.6a1.2 1.2 0 1 0-1.2 1.2H10V7.6a1.2 1.2 0 1 0 1.2 1.2H9M9 7.6v1.2" stroke-width="1.1"/><path d="M16.2 11.4a3.6 3.6 0 1 0 0 4.2" stroke-width="2" stroke-linecap="round"/></svg>
     </button>
     <button id="saveBtn" disabled>保存</button>
@@ -703,8 +703,8 @@ function applySchema(schema, keepValues = false) {
   updateMrBtn();
 }
 
-// 日報のDBのときだけ、MR schedule（訪問予定アプリ）に戻るボタンを出す
-const MR_URL = "https://quruquruyuki.github.io/MR-schedule/";
+// 日報のDBのときだけ、MRoute（訪問予定アプリ）に戻るボタンを出す
+const MR_URL = "https://quruquruyuki.github.io/MRoute/";
 function isNippoDb() {
   const t = state.databases.find((d) => d.id === state.dbId)?.title || state.schema?.title || "";
   return /日報/.test(t);
@@ -1886,7 +1886,7 @@ function insertText(t) {
 
 // ===== コピペアプリへ送る（Veeva入力用）=====
 // まとめから「施設名・先生・Veeva用・次回」を取り出し、コピペの専用セット「Veeva（最新）」を毎回上書きする
-const COPIPE_URL = "https://quruquruyuki.github.io/Copipe/";
+const COPIPE_URL = "https://quruquruyuki.github.io/Clipchain/";
 function veevaParts(text) {
   const lines = String(text || "").split("\n");
   const facility = (lines[0] || "").trim();
@@ -1921,9 +1921,9 @@ async function sendToCopipe() {
       .filter(([, body]) => body).map(([title, body], i) => ({ set_id: set.id, title, body, position: i + 1 }));
     const ins = await sb.from("cp_items").insert(items);
     if (ins.error) throw ins.error;
-    toast(`コピペに送りました（${items.length}件）`, false, COPIPE_URL);
+    toast(`Clipchainに送りました（${items.length}件）`, false, COPIPE_URL);
   } catch (e) {
-    console.warn(e); toast("コピペに送れませんでした。通信を確認してください", true);
+    console.warn(e); toast("Clipchainに送れませんでした。通信を確認してください", true);
   } finally { btn.disabled = false; }
 }
 $("copipeBtn").onclick = sendToCopipe;
@@ -2064,7 +2064,7 @@ async function sendNote(note) {
   return { url: res.url, failed, mr };
 }
 
-// 日報を保存したら、MR schedule（訪問予定アプリ）の現実用のその訪問を「済」にする（予定になければ足す）。
+// 日報を保存したら、MRoute（訪問予定アプリ）の現実用のその訪問を「済」にする（予定になければ足す）。
 // うまくいかなくても日報の保存には影響させない
 async function markVisitDone(note, text) {
   try {
@@ -2088,8 +2088,8 @@ async function markVisitDone(note, text) {
         action: { label: "違う", fn: () => askVisitPick({ ...body, undo: data.account_id }, others) },
       };
     }
-    if (data?.need_choice && data.candidates?.length) { askVisitPick(body, data.candidates); return { label: "", note: "。MR scheduleの施設を選んでください" }; }
-    if (data && data.ok === false) return { label: "", note: `（MR scheduleに「${facility}」が見つからず、済にしていません）`, bad: true };
+    if (data?.need_choice && data.candidates?.length) { askVisitPick(body, data.candidates); return { label: "", note: "。MRouteの施設を選んでください" }; }
+    if (data && data.ok === false) return { label: "", note: `（MRouteに「${facility}」が見つからず、済にしていません）`, bad: true };
   } catch {}
 }
 // 候補から選ぶ画面（日報を続けて保存したときは、1件ずつ順番に出す）
@@ -2103,7 +2103,7 @@ function showVisitPick() {
   const { body, cands } = cur;
   const next = () => { pickQueue.shift(); closeSheet(); setTimeout(showVisitPick, 300); };
   openSheet(`<h2>どの施設の訪問ですか？<span class="close">閉じる</span></h2>
-    <div style="padding:2px 10px 8px;color:var(--sub);font-size:var(--fs-sub)">日報の「${esc(body.facility)}」（${esc(body.date.slice(5).replace("-", "/"))}）を、MR scheduleで済にする施設を選んでください</div>
+    <div style="padding:2px 10px 8px;color:var(--sub);font-size:var(--fs-sub)">日報の「${esc(body.facility)}」（${esc(body.date.slice(5).replace("-", "/"))}）を、MRouteで済にする施設を選んでください</div>
     ${cands.map((c, i) => `<button class="item" data-mrpick="${i}">${esc(c.facility)}${c.doctor ? `<span style="color:var(--sub)">　${esc(c.doctor)}</span>` : ""}</button>`).join("")}
     ${cands.length ? "" : `<div style="padding:4px 10px;color:var(--sub);font-size:var(--fs-sub)">ほかの候補はありません</div>`}
     <button class="item" data-mrpick="-1" style="color:var(--sub)">どれでもない（済にしない）</button>`);
@@ -2113,14 +2113,14 @@ function showVisitPick() {
     if (i < 0) {
       next();
       // 「違う」から開いたときは、さっき済にした分を取り消す
-      if (body.undo) try { const { data } = await sb.functions.invoke("menkai", { body: { ...body, account_id: body.undo, undo: body.undo, cancel: true } }); if (data) toast("MR scheduleの済を取り消しました"); } catch {}
+      if (body.undo) try { const { data } = await sb.functions.invoke("menkai", { body: { ...body, account_id: body.undo, undo: body.undo, cancel: true } }); if (data) toast("MRouteの済を取り消しました"); } catch {}
       return;
     }
     const c = cands[i];
     next();
     try {
       const { data } = await sb.functions.invoke("menkai", { body: { ...body, account_id: c.account_id, remember: true } });
-      if (data?.ok) toast(`MR scheduleの「${data.facility}」を済にしました（次からは自動で選びます）`, false, null, { label: "予定を見る", fn: () => openMr(body.date) });
+      if (data?.ok) toast(`MRouteの「${data.facility}」を済にしました（次からは自動で選びます）`, false, null, { label: "予定を見る", fn: () => openMr(body.date) });
     } catch {}
   };
 }
@@ -2383,7 +2383,7 @@ async function checkOfflineReady() {
   } else {
     el.innerHTML = `<span style="color:var(--red)">未完了</span>（${[ctrl ? "" : "見張り役が未起動", cached ? "" : "画面を保存していない", urlOk ? "" : "URLの最後に / がない"].filter(Boolean).join("・")}）<br>`
       + (urlOk ? "電波のある所でアプリを一度完全に終了して、開き直してください。"
-               : "ホーム画面のアイコンを削除して、https://quruquruyuki.github.io/quick-note/ （最後の / まで）をSafariで開いてから「ホーム画面に追加」し直してください。");
+               : "ホーム画面のアイコンを削除して、https://quruquruyuki.github.io/Jotion/ （最後の / まで）をSafariで開いてから「ホーム画面に追加」し直してください。");
   }
   el.innerHTML += `<br><span style="font-size:11px">${esc(location.href)}</span>`;
 }
@@ -2510,7 +2510,7 @@ function renderSettings() {
     <h2>今月の文字起こし料金（目安）</h2>
     ${(() => { const u = usageSummary(); return `<p class="muted" style="font-size:var(--fs);color:var(--ink)">約${fmtYen(u.total)}</p>
       <p class="muted">リアルタイム ${u.liveMin.toFixed(1)}分 ／ 録音ファイル ${u.fileMin.toFixed(1)}分${u.sumN ? ` ／ まとめ ${u.sumN}件（約${fmtYen(u.sumYen)}）` : ""}<br>この端末で使った分だけの目安です（1ドル=${YEN_PER_USD}円で計算・全アプリ共通のレート）。正確な金額はOpenAIの管理画面で確認できます。</p>`; })()}
-    <p class="muted" style="text-align:center">Notion Quick ${APP_VERSION}</p>`);
+    <p class="muted" style="text-align:center">Jotion ${APP_VERSION}</p>`);
   checkOfflineReady();
 }
 
@@ -2729,8 +2729,8 @@ document.addEventListener("visibilitychange", () => {
 // URLが /quick-note（最後の / なし）だと、圏外用の見張り役（Service Worker）の範囲外になるので付け直す
 if (/\/quick-note$/.test(location.pathname)) location.replace(location.pathname + "/" + location.search);
 
-// MR schedule（訪問予定アプリ）の「日報を書く」から開いたとき：?facility=施設名&date=YYYY-MM-DD&acc=得意先ID
-// 施設名を1行目に入れておき、保存したらMR scheduleのその訪問を「済」にする
+// MRoute（訪問予定アプリ）の「日報を書く」から開いたとき：?facility=施設名&date=YYYY-MM-DD&acc=得意先ID
+// 施設名を1行目に入れておき、保存したらMRouteのその訪問を「済」にする
 const visitLink = (() => {
   try {
     const q = new URLSearchParams(location.search);

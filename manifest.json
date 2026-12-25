@@ -1,6 +1,6 @@
 {
-  "name": "Notion Quick",
-  "short_name": "Notion Quick",
+  "name": "Jotion",
+  "short_name": "Jotion",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
