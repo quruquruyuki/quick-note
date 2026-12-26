@@ -2716,7 +2716,7 @@ $("loginForm").addEventListener("submit", async (e) => {
   $("loginBtn").disabled = true; $("loginErr").textContent = "";
   const { error } = await sb.auth.signInWithPassword({ email: $("email").value.trim(), password: $("password").value });
   $("loginBtn").disabled = false;
-  if (error) { $("loginErr").textContent = "ログインできませんでした（" + error.message + "）"; return; }
+  if (error) { $("loginErr").textContent = "ログインできませんでした（" + error.message + "）"; window.Motion?.shake($("loginErr").closest("form")||$("loginErr").parentElement); return; }
   showApp(); loadRate();
 });
 
